@@ -1,0 +1,80 @@
+start: statement*
+
+statement: type_decl
+         | object_decl
+         | relation_decl
+         | pattern_decl
+         | fact_decl
+         | rule_decl
+         | query_decl
+         | find_decl
+         | explain_decl
+         | describe_decl
+
+type_decl: "type" NAME ";"
+
+object_decl: "object" NAME ":" NAME ";"
+
+relation_decl: "relation" NAME "(" [typed_args] ")" relation_end
+
+relation_end: ";"
+            | "{" relation_item* "}"
+
+relation_item: annotation -> annotation_item
+             | OPEN ";"   -> open_item
+             | CLOSED ";" -> closed_item
+
+pattern_decl: "pattern" NAME "(" [typed_args] ")" "{" condition "}"
+
+rule_decl: "rule" NAME "(" [typed_args] ")" "{" rule_body "}"
+
+rule_body: annotation* "when" condition "{" infer_stmt+ "}"
+
+annotation: "meaning" STRING ";"
+
+typed_args: typed_arg ("," typed_arg)*
+
+typed_arg: NAME ":" NAME
+
+fact_decl: "fact" truth_predicate time_spec? ";"
+
+query_decl: "query" predicate time_spec? ";"
+
+find_decl: "find" predicate time_spec? ";"
+
+explain_decl: "explain" predicate time_spec? ";"
+
+describe_decl: "describe" NAME ";"
+
+infer_stmt: "infer" truth_predicate ";"
+
+truth_predicate: "false" predicate -> false_predicate
+               | predicate         -> true_predicate
+
+condition: condition_item ("and" condition_item)*
+
+condition_item: predicate       -> positive_condition
+              | "not" predicate -> naf_condition
+
+predicate: NAME "(" [term ("," term)*] ")"
+
+term: NAME
+    | "_"
+
+time_spec: "at" INT                       -> time_at
+         | "during" "[" INT "," INT "]"   -> time_range
+         | "during" "ALWAYS"              -> time_always
+         | "during" "ATEMPORAL"           -> time_atemporal
+
+OPEN: "open"
+CLOSED: "closed"
+
+NAME: /[A-Za-z_][A-Za-z0-9_]*/
+INT: /[0-9]+/
+
+%import common.ESCAPED_STRING -> STRING
+%import common.WS
+%ignore WS
+
+LINE_COMMENT: /\/\/[^\n]*/
+%ignore LINE_COMMENT

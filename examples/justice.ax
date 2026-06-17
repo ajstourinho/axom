@@ -1,0 +1,53 @@
+type Person;
+
+object John: Person;
+object Mary: Person;
+
+relation human(person: Person) {
+    meaning "The entity is a human person.";
+}
+
+relation killed(killer: Person, victim: Person) {
+    meaning "The killer caused the death of the victim.";
+}
+
+relation murderer(person: Person) {
+    meaning "The person is classified as a murderer.";
+}
+
+relation imprisoned(person: Person) {
+    meaning "The person is imprisoned.";
+}
+
+relation unjust(person: Person) {
+    meaning "The person represents a case of failed justice.";
+}
+
+fact human(Mary);
+fact killed(John, Mary);
+
+rule Homicide {
+    meaning "A person who kills a human is inferred to be a murderer.";
+
+    when killed(killer, victim) and human(victim) {
+        infer murderer(killer);
+    }
+}
+
+rule JusticeFailure {
+    meaning "A murderer who is not imprisoned represents failed justice.";
+
+    when murderer(person) and not imprisoned(person) {
+        infer unjust(person);
+    }
+}
+
+describe killed;
+describe Homicide;
+describe JusticeFailure;
+
+query murderer(John);
+query murderer(Mary);
+query unjust(John);
+
+explain unjust(John);

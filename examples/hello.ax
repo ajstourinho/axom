@@ -1,0 +1,11 @@
+type Person;
+
+object John: Person;
+object Mary: Person;
+
+relation killed(Person, Person);
+
+fact killed(John, Mary);
+
+query killed(John, Mary);
+query killed(Mary, John);
