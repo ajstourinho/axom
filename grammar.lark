@@ -1,15 +1,21 @@
 start: statement*
 
-statement: type_decl
+statement: import_decl
+         | type_decl
          | object_decl
          | relation_decl
          | pattern_decl
-         | fact_decl
          | rule_decl
+         | theory_decl
+         | reality_decl
+         | fact_decl
          | query_decl
          | find_decl
          | explain_decl
          | describe_decl
+         | assuming_decl
+
+import_decl: "import" STRING ";"
 
 type_decl: "type" NAME ";"
 
@@ -20,15 +26,40 @@ relation_decl: "relation" NAME "(" [typed_args] ")" relation_end
 relation_end: ";"
             | "{" relation_item* "}"
 
-relation_item: annotation -> annotation_item
-             | OPEN ";"   -> open_item
-             | CLOSED ";" -> closed_item
+relation_item: annotation              -> annotation_item
+             | OPEN ";"               -> open_item
+             | CLOSED ";"             -> closed_item
+             | SYMMETRIC ";"          -> symmetric_item
+             | TRANSITIVE ";"         -> transitive_item
+             | INVERSE_OF NAME ";"     -> inverse_item
 
 pattern_decl: "pattern" NAME "(" [typed_args] ")" "{" condition "}"
 
 rule_decl: "rule" NAME "(" [typed_args] ")" "{" rule_body "}"
 
 rule_body: annotation* "when" condition "{" infer_stmt+ "}"
+
+theory_decl: "theory" NAME "{" theory_statement* "}"
+
+theory_statement: pattern_decl
+                | rule_decl
+
+reality_decl: "reality" NAME using_clause? "{" reality_statement* "}"
+
+using_clause: "using" NAME ("," NAME)*
+
+reality_statement: fact_decl
+
+assuming_decl: "assuming" assumption_group "in" NAME "{" scoped_action* "}"
+
+assumption_group: truth_predicate time_spec?      -> single_assumption
+                | "{" assumption_fact* "}"      -> multi_assumption
+
+assumption_fact: "fact" truth_predicate time_spec? ";"
+
+scoped_action: query_decl
+             | find_decl
+             | explain_decl
 
 annotation: "meaning" STRING ";"
 
@@ -38,36 +69,52 @@ typed_arg: NAME ":" NAME
 
 fact_decl: "fact" truth_predicate time_spec? ";"
 
-query_decl: "query" predicate time_spec? ";"
+query_decl: "query" predicate time_spec? in_clause? ";"
 
-find_decl: "find" predicate time_spec? ";"
+find_decl: "find" predicate time_spec? in_clause? ";"
 
-explain_decl: "explain" predicate time_spec? ";"
+explain_decl: "explain" predicate time_spec? in_clause? ";"
 
 describe_decl: "describe" NAME ";"
+
+in_clause: "in" NAME
 
 infer_stmt: "infer" truth_predicate ";"
 
 truth_predicate: "false" predicate -> false_predicate
                | predicate         -> true_predicate
 
-condition: condition_item ("and" condition_item)*
+condition: or_expr
+
+or_expr: and_expr ("or" and_expr)*
+
+and_expr: condition_item ("and" condition_item)*
 
 condition_item: predicate       -> positive_condition
               | "not" predicate -> naf_condition
 
-predicate: NAME "(" [term ("," term)*] ")"
+predicate: NAME "(" [call_args] ")"
+
+call_args: call_arg ("," call_arg)*
+
+call_arg: NAME "=" term  -> named_arg
+        | term            -> positional_arg
 
 term: NAME
     | "_"
 
 time_spec: "at" INT                       -> time_at
-         | "during" "[" INT "," INT "]"   -> time_range
-         | "during" "ALWAYS"              -> time_always
-         | "during" "ATEMPORAL"           -> time_atemporal
+         | "during" "[" INT "," INT "]" -> time_range
+         | "during" ALWAYS                -> time_always
+         | "during" ATEMPORAL             -> time_atemporal
 
 OPEN: "open"
 CLOSED: "closed"
+SYMMETRIC: "symmetric"
+TRANSITIVE: "transitive"
+INVERSE_OF: "inverseOf"
+ALWAYS: "ALWAYS"
+ATEMPORAL: "ATEMPORAL"
 
 NAME: /[A-Za-z_][A-Za-z0-9_]*/
 INT: /[0-9]+/

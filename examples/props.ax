@@ -1,0 +1,16 @@
+type Person;
+object John: Person;
+object Mary: Person;
+object Alice: Person;
+relation sibling(a: Person, b: Person) { symmetric; }
+relation ancestor(a: Person, b: Person) { transitive; }
+relation parent(parent: Person, child: Person);
+relation child(child: Person, parent: Person) { inverseOf parent; }
+fact sibling(John, Mary);
+fact ancestor(John, Mary);
+fact ancestor(Mary, Alice);
+fact parent(John, Alice);
+query sibling(Mary, John);
+query ancestor(John, Alice);
+query child(Alice, John);
+find sibling(x, y);

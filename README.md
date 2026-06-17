@@ -2,7 +2,7 @@
 
 **Axom** is a typed declarative reasoning language.
 
-It is used to describe entities, relations, facts, and rules, then ask what can be inferred from them.
+Axom programs describe entities, relations, facts, and rules. The interpreter then answers queries, searches for matching values, and explains inferred conclusions.
 
 Axom files use the `.ax` extension.
 
@@ -14,35 +14,25 @@ Entity → Relation → Fact → Rule → Inference
 
 # Quick start
 
-Clone and enter the project:
+Clone the repository and enter the project:
 
 ```bash
 git clone https://github.com/ajstourinho/axom.git
 cd axom
 ```
 
-Create a Python virtual environment:
+Create a Python environment and install dependencies:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
 pip install lark
-```
-
-Make the Axom executable available:
-
-```bash
-chmod +x axom
 ```
 
 Run an Axom file:
 
 ```bash
+chmod +x axom
 ./axom examples/hello.ax
 ```
 
@@ -73,21 +63,15 @@ query likes(Mary, John);
 Output:
 
 ```text
-query likes(John, Mary) [ATEMPORAL]: true
-query likes(Mary, John) [ATEMPORAL]: unknown
+query likes(John, Mary) in Main [ATEMPORAL]: true
+query likes(Mary, John) in Main [ATEMPORAL]: unknown
 ```
 
-This program declares:
+The program declares a type, two objects, a relation, one known fact, and two queries.
 
-```text
-Person              a type
-John, Mary          objects of type Person
-likes               a relation between two people
-likes(John, Mary)   a known fact
-```
+Axom can prove `likes(John, Mary)`. It cannot prove `likes(Mary, John)`, so the result is `unknown`.
 
-Axom can prove `likes(John, Mary)`.
-Axom cannot prove `likes(Mary, John)`, so the result is `unknown`.
+`Main` is the default reality used when no explicit reality is selected.
 
 ---
 
@@ -111,60 +95,30 @@ rule ParentIsAncestor(parent: Person, child: Person) {
 }
 
 query ancestor(John, Mary);
-```
-
-Output:
-
-```text
-query ancestor(John, Mary) [ATEMPORAL]: true
-```
-
-The rule says:
-
-```text
-if parent(parent, child) is true,
-then ancestor(parent, child) is true.
-```
-
-Since Axom knows:
-
-```axom
-fact parent(John, Mary);
-```
-
-it derives:
-
-```axom
-ancestor(John, Mary)
-```
-
----
-
-# Explanation example
-
-Axom can explain derived conclusions.
-
-```axom
 explain ancestor(John, Mary);
 ```
 
 Output:
 
 ```text
-explain ancestor(John, Mary) [ATEMPORAL]:
+query ancestor(John, Mary) in Main [ATEMPORAL]: true
+
+explain ancestor(John, Mary) in Main [ATEMPORAL]:
 true
-proof:
+proof true:
 - inferred ancestor(John, Mary) by rule ParentIsAncestor
   - fact parent(John, Mary) [fact ATEMPORAL]
 ```
 
+The rule says that if `parent(parent, child)` is true, then `ancestor(parent, child)` is inferred.
+
 ---
 
-# Language basics
+# Language reference
 
 ## Types
 
-Types define categories.
+Types define categories of objects.
 
 ```axom
 type Person;
@@ -172,7 +126,7 @@ type Country;
 type Crime;
 ```
 
-A type does not create an object. It only declares a category that objects and relation arguments can use.
+A type declaration does not create an object. It only declares a category that objects and relation arguments can use.
 
 ---
 
@@ -187,20 +141,10 @@ object Mary: Person;
 
 The type must already be declared.
 
-Valid:
-
 ```axom
 type Person;
 object John: Person;
 ```
-
-Invalid:
-
-```axom
-object John: Person;
-```
-
-if `Person` was not declared.
 
 ---
 
@@ -212,23 +156,17 @@ Relations define typed predicates.
 relation killed(killer: Person, victim: Person);
 ```
 
-A relation has:
+A relation declaration specifies the relation name, argument roles, and argument types.
 
-```text
-a name
-argument roles
-argument types
-```
-
-In this relation:
+In this declaration:
 
 ```axom
 relation killed(killer: Person, victim: Person);
 ```
 
-the first argument has role `killer`, and the second argument has role `victim`.
+`killer` is the role of the first argument and `victim` is the role of the second argument.
 
-So this fact:
+This fact:
 
 ```axom
 fact killed(John, Mary);
@@ -241,13 +179,49 @@ killer = John
 victim = Mary
 ```
 
-Relation calls are positional.
+Relation calls are positional by default.
+
+---
+
+## Named argument calls
+
+Named argument calls use relation roles explicitly.
+
+```axom
+fact killed(killer = John, victim = Mary);
+```
+
+Named arguments can be written in any order.
+
+```axom
+fact killed(victim = Mary, killer = John);
+```
+
+This is equivalent to:
+
+```axom
+fact killed(John, Mary);
+```
+
+Do not mix positional and named arguments in the same call.
+
+Valid:
+
+```axom
+fact killed(killer = John, victim = Mary);
+```
+
+Invalid:
+
+```axom
+fact killed(John, victim = Mary);
+```
 
 ---
 
 ## Relation metadata
 
-Relations may contain metadata.
+Relations can include metadata and properties.
 
 ```axom
 relation killed(killer: Person, victim: Person) {
@@ -256,61 +230,125 @@ relation killed(killer: Person, victim: Person) {
 }
 ```
 
-Supported metadata:
+Supported relation metadata:
 
 ```axom
 open;
 closed;
 meaning "...";
+symmetric;
+transitive;
+inverseOf relationName;
 ```
 
-`meaning` is preserved by Axom and can be printed with `describe`.
+`meaning` is printed by `describe` and included in proof output when available.
 
 ---
 
 # Open and closed relations
 
-Axom distinguishes between open and closed relations.
+Axom has two ways to treat missing information.
 
-## Open relation
+## Open relations
+
+Use `open` when missing information should remain `unknown`.
 
 ```axom
+type Person;
+
+object John: Person;
+
 relation guilty(person: Person) {
     open;
 }
+
+query guilty(John);
 ```
 
-If Axom cannot prove `guilty(John)`, the result is:
+Output:
 
 ```text
-unknown
+query guilty(John) in Main [ATEMPORAL]: unknown
 ```
 
-An open relation treats missing information as incomplete knowledge.
+Axom returns `unknown` because no fact or rule proves `guilty(John)`.
 
 ---
 
-## Closed relation
+## Closed relations
+
+Use `closed` when the known facts are treated as complete for that relation inside `not` conditions.
 
 ```axom
+type Person;
+
+object John: Person;
+
 relation imprisoned(person: Person) {
     closed;
 }
+
+query imprisoned(John);
 ```
 
-A closed relation allows negation-as-failure.
-
-```axom
-not imprisoned(John)
-```
-
-means:
+Output:
 
 ```text
-Axom cannot prove imprisoned(John).
+query imprisoned(John) in Main [ATEMPORAL]: unknown
 ```
 
-Closed relations are useful when the available facts are treated as complete for that relation.
+A direct query still returns `unknown` unless Axom can prove truth or explicit falsity.
+
+The difference is that closed relations can be used with `not` in rules.
+
+```axom
+type Person;
+
+object John: Person;
+
+relation murderer(person: Person) {
+    open;
+}
+
+relation imprisoned(person: Person) {
+    closed;
+}
+
+relation unjust(person: Person) {
+    open;
+}
+
+fact murderer(John);
+
+rule JusticeFailure(person: Person) {
+    when murderer(person) and not imprisoned(person) {
+        infer unjust(person);
+    }
+}
+
+query unjust(John);
+```
+
+Output:
+
+```text
+query unjust(John) in Main [ATEMPORAL]: true
+```
+
+`not imprisoned(John)` succeeds because `imprisoned` is closed and Axom cannot prove `imprisoned(John)`.
+
+To make a direct query return `false`, use an explicit false fact.
+
+```axom
+fact false imprisoned(John);
+query imprisoned(John);
+```
+
+Output:
+
+```text
+query imprisoned(John) in Main [ATEMPORAL]: false
+```
 
 ---
 
@@ -324,8 +362,6 @@ fact killed(John, Mary);
 ```
 
 Facts must respect relation types.
-
-Example:
 
 ```axom
 type Person;
@@ -359,30 +395,31 @@ Axom supports explicit falsity.
 fact false imprisoned(John);
 ```
 
-This means:
+This means that `imprisoned(John)` is known to be false.
 
-```text
-imprisoned(John) is known to be false.
-```
-
-This is different from `unknown`.
+Explicit falsity is different from `unknown`.
 
 ---
 
 # Truth status
 
-A query can return four statuses.
+A query returns one of four statuses.
 
-| Status     | Meaning                                           |
-| ---------- | ------------------------------------------------- |
-| `true`     | Axom can prove the predicate                      |
-| `false`    | Axom can prove explicit falsity                   |
-| `unknown`  | Axom can prove neither truth nor explicit falsity |
-| `conflict` | Axom can prove both truth and explicit falsity    |
+| Status | Meaning |
+|---|---|
+| `true` | Axom can prove the predicate |
+| `false` | Axom can prove explicit falsity |
+| `unknown` | Axom can prove neither truth nor explicit falsity |
+| `conflict` | Axom can prove both truth and explicit falsity |
 
 Example:
 
 ```axom
+type Person;
+object John: Person;
+
+relation imprisoned(person: Person);
+
 fact imprisoned(John);
 fact false imprisoned(John);
 
@@ -392,7 +429,7 @@ query imprisoned(John);
 Output:
 
 ```text
-query imprisoned(John) [ATEMPORAL]: conflict
+query imprisoned(John) in Main [ATEMPORAL]: conflict
 ```
 
 ---
@@ -409,26 +446,15 @@ rule Homicide(killer: Person, victim: Person) {
 }
 ```
 
-A rule has:
-
-```text
-a name
-typed variables
-conditions
-inferred conclusions
-```
+A rule has a name, typed variables, conditions, and inferred conclusions.
 
 This rule means:
 
 ```text
 For every killer: Person and victim: Person,
 if killed(killer, victim) and human(victim),
-then infer murderer(killer).
+infer murderer(killer).
 ```
-
----
-
-# Rule variables
 
 Rule variables are declared in the rule header.
 
@@ -444,27 +470,41 @@ when killed(killer, victim) and human(victim)
 
 The `victim` in `human(victim)` is the same `victim` from `killed(killer, victim)`.
 
-Correct:
+---
+
+# Conditions: `and`, `or`, and `not`
+
+Conditions can use `and` and `or`.
 
 ```axom
-rule Homicide(killer: Person, victim: Person) {
-    when killed(killer, victim) and human(victim) {
-        infer murderer(killer);
+rule Mortal(person: Person) {
+    when human(person) or animal(person) {
+        infer mortal(person);
     }
 }
 ```
 
-Different meaning:
+`and` binds tighter than `or`.
 
 ```axom
-rule BadHomicide(killer: Person, victim: Person, person: Person) {
-    when killed(killer, victim) and human(person) {
-        infer murderer(killer);
+when a(x) and b(x) or c(x)
+```
+
+is interpreted as:
+
+```text
+(a(x) and b(x)) or c(x)
+```
+
+`not` is negation-as-failure and can only be used with closed relations.
+
+```axom
+rule JusticeFailure(person: Person) {
+    when murderer(person) and not imprisoned(person) {
+        infer unjust(person);
     }
 }
 ```
-
-The second rule only requires some `person` to be human. It does not require the `victim` to be human.
 
 ---
 
@@ -480,42 +520,9 @@ rule Violent(killer: Person) {
 }
 ```
 
-`_` means:
-
-```text
-some value exists here, but its identity is irrelevant.
-```
+`_` means that some value exists in that position, but its identity is irrelevant.
 
 Each `_` is independent.
-
----
-
-# Conditions
-
-Conditions are joined with `and`.
-
-```axom
-when killed(killer, victim) and human(victim)
-```
-
-Supported condition forms:
-
-```axom
-predicate(...)
-not predicate(...)
-```
-
-Example:
-
-```axom
-rule JusticeFailure(person: Person) {
-    when murderer(person) and not imprisoned(person) {
-        infer unjust(person);
-    }
-}
-```
-
-`not` is negation-as-failure and is only valid for closed relations.
 
 ---
 
@@ -539,7 +546,7 @@ rule Homicide(killer: Person, victim: Person) {
 }
 ```
 
-The pattern:
+The pattern call:
 
 ```axom
 HumanKilling(killer, victim)
@@ -551,13 +558,11 @@ expands logically to:
 killed(killer, victim) and human(victim)
 ```
 
-Patterns make large rules easier to read.
-
 ---
 
 # Queries
 
-Queries ask whether a predicate can be proven.
+Queries ask whether a concrete predicate can be proven.
 
 ```axom
 query murderer(John);
@@ -566,18 +571,16 @@ query murderer(John);
 Output:
 
 ```text
-query murderer(John) [ATEMPORAL]: true
+query murderer(John) in Main [ATEMPORAL]: true
 ```
 
-Queries use concrete objects.
-
-Use `find` when the query contains variables.
+Queries require concrete objects. Use `find` when variables are needed.
 
 ---
 
 # Find
 
-`find` searches for values satisfying a predicate.
+`find` searches for values that satisfy a predicate.
 
 ```axom
 find murderer(person);
@@ -586,7 +589,7 @@ find murderer(person);
 Output:
 
 ```text
-find murderer(person) [ATEMPORAL]:
+find murderer(person) in Main [ATEMPORAL]:
   person = John
 ```
 
@@ -599,7 +602,7 @@ find killed(killer, victim);
 Output:
 
 ```text
-find killed(killer, victim) [ATEMPORAL]:
+find killed(killer, victim) in Main [ATEMPORAL]:
   killer = John, victim = Mary
 ```
 
@@ -616,9 +619,9 @@ explain murderer(John);
 Output:
 
 ```text
-explain murderer(John) [ATEMPORAL]:
+explain murderer(John) in Main [ATEMPORAL]:
 true
-proof:
+proof true:
 - inferred murderer(John) by rule Homicide
   meaning: "A person who kills a human is inferred to be a murderer."
   - fact killed(John, Mary) [fact ATEMPORAL]
@@ -629,7 +632,7 @@ proof:
 
 # Describe
 
-`describe` prints information about a relation, pattern, or rule.
+`describe` prints information about a relation, pattern, rule, reality, or theory.
 
 ```axom
 describe killed;
@@ -643,6 +646,196 @@ Example output:
 relation killed(killer: Person, victim: Person)
 mode: closed
 meaning: The killer caused the death of the victim.
+```
+
+---
+
+# Relation properties
+
+Axom supports relation properties for binary relations.
+
+## Symmetric
+
+```axom
+type Person;
+
+object John: Person;
+object Mary: Person;
+
+relation sibling(a: Person, b: Person) {
+    symmetric;
+}
+
+fact sibling(John, Mary);
+
+query sibling(Mary, John);
+```
+
+Output:
+
+```text
+query sibling(Mary, John) in Main [ATEMPORAL]: true
+```
+
+If `sibling(John, Mary)` is true, Axom infers `sibling(Mary, John)`.
+
+---
+
+## Transitive
+
+```axom
+type Person;
+
+object John: Person;
+object Mary: Person;
+object Alice: Person;
+
+relation ancestor(a: Person, b: Person) {
+    transitive;
+}
+
+fact ancestor(John, Mary);
+fact ancestor(Mary, Alice);
+
+query ancestor(John, Alice);
+```
+
+Output:
+
+```text
+query ancestor(John, Alice) in Main [ATEMPORAL]: true
+```
+
+If `ancestor(John, Mary)` and `ancestor(Mary, Alice)` are true, Axom infers `ancestor(John, Alice)`.
+
+---
+
+## inverseOf
+
+```axom
+type Person;
+
+object John: Person;
+object Mary: Person;
+
+relation parent(parent: Person, child: Person);
+
+relation child(child: Person, parent: Person) {
+    inverseOf parent;
+}
+
+fact parent(John, Mary);
+
+query child(Mary, John);
+```
+
+Output:
+
+```text
+query child(Mary, John) in Main [ATEMPORAL]: true
+```
+
+If `parent(John, Mary)` is true, Axom infers `child(Mary, John)`.
+
+---
+
+# Realities
+
+A `reality` defines a named set of facts.
+
+```axom
+type Person;
+
+object John: Person;
+object Mary: Person;
+
+relation human(person: Person);
+relation killed(killer: Person, victim: Person);
+relation murderer(person: Person);
+
+rule Homicide(killer: Person, victim: Person) {
+    when killed(killer, victim) and human(victim) {
+        infer murderer(killer);
+    }
+}
+
+reality CaseA {
+    fact human(Mary);
+    fact killed(John, Mary);
+}
+
+reality CaseB {
+    fact human(Mary);
+}
+
+query murderer(John) in CaseA;
+query murderer(John) in CaseB;
+```
+
+Output:
+
+```text
+query murderer(John) in CaseA [ATEMPORAL]: true
+query murderer(John) in CaseB [ATEMPORAL]: unknown
+```
+
+The same rule is evaluated against different facts in different realities.
+
+---
+
+# Theories
+
+A `theory` groups patterns and rules.
+
+```axom
+theory CriminalLaw {
+    rule Homicide(killer: Person, victim: Person) {
+        when killed(killer, victim) and human(victim) {
+            infer murderer(killer);
+        }
+    }
+}
+```
+
+A reality can use one or more theories.
+
+```axom
+reality CaseA using CriminalLaw {
+    fact human(Mary);
+    fact killed(John, Mary);
+}
+
+query murderer(John) in CaseA;
+```
+
+Global rules apply everywhere. Rules inside a theory apply only to realities that use that theory.
+
+---
+
+# Assuming blocks
+
+`assuming` temporarily adds facts to a reality for the actions inside the block.
+
+```axom
+assuming imprisoned(John) in CaseA {
+    query unjust(John);
+    query imprisoned(John);
+}
+```
+
+The assumption is only used inside the block. It does not permanently modify the reality.
+
+Multiple assumptions can be written with a block.
+
+```axom
+assuming {
+    fact imprisoned(John);
+    fact false murderer(John);
+} in CaseA {
+    query unjust(John);
+    query imprisoned(John);
+    query murderer(John);
+}
 ```
 
 ---
@@ -680,6 +873,20 @@ explain imprisoned(John) at 2027;
 
 ---
 
+# Imports
+
+Use `import` to include another Axom file.
+
+```axom
+import "common.ax";
+```
+
+Import paths are relative to the file that contains the import.
+
+Imported statements are loaded before the rest of the current file.
+
+---
+
 # Complete example
 
 ```axom
@@ -694,6 +901,10 @@ relation human(person: Person) {
     meaning "The entity is a human person.";
 }
 
+relation animal(animal: Person) {
+    closed;
+}
+
 relation killed(killer: Person, victim: Person) {
     closed;
     meaning "The killer caused the death of the victim.";
@@ -701,108 +912,65 @@ relation killed(killer: Person, victim: Person) {
 
 relation imprisoned(person: Person) {
     closed;
-    meaning "The person is imprisoned.";
 }
 
 relation murderer(person: Person) {
     open;
-    meaning "The person is classified as a murderer.";
 }
 
 relation unjust(person: Person) {
     open;
-    meaning "The person represents a case of failed justice.";
+}
+
+relation mortal(person: Person) {
+    open;
 }
 
 pattern HumanKilling(killer: Person, victim: Person) {
     killed(killer, victim) and human(victim)
 }
 
-fact human(Mary);
-fact human(Alice);
+theory CriminalLaw {
+    rule Homicide(killer: Person, victim: Person) {
+        meaning "A person who kills a human is inferred to be a murderer.";
 
-fact killed(John, Mary);
+        when HumanKilling(killer, victim) {
+            infer murderer(killer);
+        }
+    }
 
-fact false imprisoned(John);
+    rule JusticeFailure(person: Person) {
+        when murderer(person) and not imprisoned(person) {
+            infer unjust(person);
+        }
+    }
 
-rule Homicide(killer: Person, victim: Person) {
-    meaning "A person who kills a human is inferred to be a murderer.";
-
-    when HumanKilling(killer, victim) {
-        infer murderer(killer);
+    rule Mortality(person: Person) {
+        when human(person) or animal(person) {
+            infer mortal(person);
+        }
     }
 }
 
-rule JusticeFailure(person: Person) {
-    meaning "A murderer who is not imprisoned represents failed justice.";
-
-    when murderer(person) and not imprisoned(person) {
-        infer unjust(person);
-    }
+reality CaseA using CriminalLaw {
+    fact human(Mary);
+    fact human(Alice);
+    fact killed(victim = Mary, killer = John);
 }
 
-describe killed;
-describe HumanKilling;
-describe Homicide;
-describe JusticeFailure;
+query murderer(John) in CaseA;
+query unjust(John) in CaseA;
+find mortal(person) in CaseA;
+explain unjust(John) in CaseA;
 
-query murderer(John);
-query murderer(Mary);
-query imprisoned(John);
-query unjust(John);
-
-find murderer(person);
-find unjust(person);
-
-explain unjust(John);
+assuming imprisoned(John) in CaseA {
+    query unjust(John);
+    query imprisoned(John);
+}
 ```
 
 Run:
 
 ```bash
 ./axom examples/advanced.ax
-```
-
-Expected output:
-
-```text
-relation killed(killer: Person, victim: Person)
-mode: closed
-meaning: The killer caused the death of the victim.
-
-pattern HumanKilling(killer: Person, victim: Person)
-condition: killed(killer, victim) and human(victim)
-
-rule Homicide(killer: Person, victim: Person)
-meaning: A person who kills a human is inferred to be a murderer.
-when HumanKilling(killer, victim)
-infer murderer(killer)
-
-rule JusticeFailure(person: Person)
-meaning: A murderer who is not imprisoned represents failed justice.
-when murderer(person) and not imprisoned(person)
-infer unjust(person)
-
-query murderer(John) [ATEMPORAL]: true
-query murderer(Mary) [ATEMPORAL]: unknown
-query imprisoned(John) [ATEMPORAL]: false
-query unjust(John) [ATEMPORAL]: true
-
-find murderer(person) [ATEMPORAL]:
-  person = John
-
-find unjust(person) [ATEMPORAL]:
-  person = John
-
-explain unjust(John) [ATEMPORAL]:
-true
-proof:
-- inferred unjust(John) by rule JusticeFailure
-  meaning: "A murderer who is not imprisoned represents failed justice."
-  - inferred murderer(John) by rule Homicide
-    meaning: "A person who kills a human is inferred to be a murderer."
-    - pattern HumanKilling: HumanKilling(John, Mary)
-      - fact killed(John, Mary) [fact ATEMPORAL]
-      - fact human(Mary) [fact ATEMPORAL]
-  - not imprisoned(John)
 ```

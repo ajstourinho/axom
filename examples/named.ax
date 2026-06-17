@@ -1,0 +1,14 @@
+type Person;
+object John: Person;
+object Mary: Person;
+relation killed(killer: Person, victim: Person) { closed; }
+relation human(person: Person) { closed; }
+relation murderer(person: Person);
+fact killed(victim = Mary, killer = John);
+fact human(person = Mary);
+rule H(killer: Person, victim: Person) {
+ when killed(victim = victim, killer = killer) and human(person = victim) {
+  infer murderer(person = killer);
+ }
+}
+query murderer(John);

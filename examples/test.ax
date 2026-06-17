@@ -1,0 +1,40 @@
+type Person;
+
+object John: Person;
+object Mary: Person;
+object Alice: Person;
+
+relation human(person: Person) { closed; }
+relation killed(killer: Person, victim: Person) { closed; }
+relation imprisoned(person: Person) { closed; }
+relation murderer(person: Person) { open; }
+relation unjust(person: Person) { open; }
+
+pattern HumanKilling(killer: Person, victim: Person) {
+    killed(killer, victim) and human(victim)
+}
+
+fact human(Mary);
+fact killed(victim = Mary, killer = John);
+fact false imprisoned(John);
+
+rule Homicide(killer: Person, victim: Person) {
+ meaning "A person who kills a human is inferred to be a murderer.";
+ when HumanKilling(killer, victim) {
+  infer murderer(killer);
+ }
+}
+
+rule JusticeFailure(person: Person) {
+ when murderer(person) and not imprisoned(person) {
+  infer unjust(person);
+ }
+}
+
+describe killed;
+query murderer(John);
+query murderer(Mary);
+query imprisoned(John);
+query unjust(John);
+find murderer(person);
+explain unjust(John);

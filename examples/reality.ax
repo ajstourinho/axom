@@ -1,0 +1,26 @@
+type Person;
+object John: Person;
+object Mary: Person;
+relation human(person: Person) { closed; }
+relation killed(killer: Person, victim: Person) { closed; }
+relation murderer(person: Person);
+
+theory CriminalLaw {
+ rule Homicide(killer: Person, victim: Person) {
+  when killed(killer, victim) and human(victim) {
+   infer murderer(killer);
+  }
+ }
+}
+
+reality CaseA using CriminalLaw {
+ fact human(Mary);
+ fact killed(John, Mary);
+}
+
+reality CaseB using CriminalLaw {
+ fact human(Mary);
+}
+
+query murderer(John) in CaseA;
+query murderer(John) in CaseB;

@@ -1,0 +1,14 @@
+type Person;
+object John: Person;
+object Mary: Person;
+relation human(person: Person) { closed; }
+relation animal(person: Person) { closed; }
+relation mortal(person: Person);
+fact human(John);
+fact animal(Mary);
+rule Mortal(person: Person) {
+ when human(person) or animal(person) {
+  infer mortal(person);
+ }
+}
+find mortal(person);

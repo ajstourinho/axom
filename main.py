@@ -1,21 +1,25 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Iterable
-from lark import Lark, Transformer
+from typing import Optional, Iterable, Any
+from lark import Lark, Transformer, UnexpectedInput
 import ast
 import sys
 
 
 Truth = str  # "true" or "false"
 Term = str
-Predicate = tuple[str, tuple[Term, ...]]
 Bindings = dict[str, str]
 
 
 class AxomError(Exception):
     pass
+
+
+# -----------------------------
+# Core data model
+# -----------------------------
 
 
 @dataclass(frozen=True)
@@ -25,33 +29,21 @@ class TypedArg:
 
 
 @dataclass(frozen=True)
-class Relation:
-    name: str
-    args: tuple[TypedArg, ...]
-    meaning: Optional[str] = None
-    closed: bool = False
+class CallArg:
+    role: Optional[str]
+    term: str
 
 
 @dataclass(frozen=True)
-class Condition:
-    predicate: Predicate
-    naf: bool = False
+class RawPredicate:
+    name: str
+    args: tuple[CallArg, ...]
 
 
 @dataclass(frozen=True)
-class Pattern:
+class Predicate:
     name: str
-    args: tuple[TypedArg, ...]
-    conditions: tuple[Condition, ...]
-
-
-@dataclass(frozen=True)
-class Rule:
-    name: str
-    variables: tuple[TypedArg, ...]
-    conditions: tuple[Condition, ...]
-    inferences: tuple[tuple[Truth, Predicate], ...]
-    meaning: Optional[str] = None
+    args: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -66,6 +58,17 @@ ALWAYS = TimeSpec("ALWAYS")
 
 
 @dataclass(frozen=True)
+class Relation:
+    name: str
+    args: tuple[TypedArg, ...]
+    meaning: Optional[str] = None
+    closed: bool = False
+    symmetric: bool = False
+    transitive: bool = False
+    inverse_of: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class Fact:
     truth: Truth
     predicate: Predicate
@@ -73,34 +76,191 @@ class Fact:
 
 
 @dataclass(frozen=True)
+class RawFact:
+    truth: Truth
+    predicate: RawPredicate
+    time: TimeSpec = ATEMPORAL
+
+
+@dataclass(frozen=True)
+class Atom:
+    predicate: Predicate
+    naf: bool = False
+
+
+@dataclass(frozen=True)
+class RawAtom:
+    predicate: RawPredicate
+    naf: bool = False
+
+
+@dataclass(frozen=True)
+class AndExpr:
+    items: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class OrExpr:
+    items: tuple[Any, ...]
+
+
+ConditionExpr = Atom | AndExpr | OrExpr
+RawConditionExpr = RawAtom | AndExpr | OrExpr
+
+
+@dataclass(frozen=True)
+class Pattern:
+    name: str
+    args: tuple[TypedArg, ...]
+    condition: ConditionExpr
+
+
+@dataclass(frozen=True)
+class RawPattern:
+    name: str
+    args: tuple[TypedArg, ...]
+    condition: RawConditionExpr
+
+
+@dataclass(frozen=True)
+class Rule:
+    name: str
+    variables: tuple[TypedArg, ...]
+    condition: ConditionExpr
+    inferences: tuple[tuple[Truth, Predicate], ...]
+    meaning: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class RawRule:
+    name: str
+    variables: tuple[TypedArg, ...]
+    condition: RawConditionExpr
+    inferences: tuple[tuple[Truth, RawPredicate], ...]
+    meaning: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Theory:
+    name: str
+    patterns: dict[str, Pattern] = field(default_factory=dict)
+    rules: dict[str, Rule] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RawTheory:
+    name: str
+    patterns: dict[str, RawPattern] = field(default_factory=dict)
+    rules: dict[str, RawRule] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Reality:
+    name: str
+    using: tuple[str, ...] = tuple()
+    facts: tuple[Fact, ...] = tuple()
+
+
+@dataclass(frozen=True)
+class RawReality:
+    name: str
+    using: tuple[str, ...] = tuple()
+    facts: tuple[RawFact, ...] = tuple()
+
+
+@dataclass(frozen=True)
+class Action:
+    kind: str  # "query", "find", "explain"
+    predicate: Predicate
+    time: TimeSpec = ATEMPORAL
+    reality: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class RawAction:
+    kind: str
+    predicate: RawPredicate
+    time: TimeSpec = ATEMPORAL
+    reality: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class AssumingBlock:
+    assumptions: tuple[Fact, ...]
+    base_reality: str
+    actions: tuple[Action, ...]
+
+
+@dataclass(frozen=True)
+class RawAssumingBlock:
+    assumptions: tuple[RawFact, ...]
+    base_reality: str
+    actions: tuple[RawAction, ...]
+
+
+@dataclass(frozen=True)
 class Proof:
     truth: Truth
     predicate: Predicate
     source: str
-    rule_name: Optional[str] = None
-    rule_meaning: Optional[str] = None
-    children: tuple[Proof, ...] = ()
-    absent: tuple[Predicate, ...] = ()
+    meaning: Optional[str] = None
+    children: tuple["Proof", ...] = tuple()
+    absent: tuple[Predicate, ...] = tuple()
 
 
 @dataclass(frozen=True)
-class Solution:
-    bindings: Bindings
-    proof: Proof
-
-
-@dataclass(frozen=True)
-class Clause:
+class FactKey:
     truth: Truth
-    head: Predicate
-    body: tuple[Condition, ...]
-    rule_name: str
-    rule_meaning: Optional[str]
+    predicate: Predicate
+
+
+@dataclass(frozen=True)
+class EvalContext:
+    bindings: Bindings
+    proofs: tuple[Proof, ...] = tuple()
+    absent: tuple[Predicate, ...] = tuple()
+
+
+class RawProgram:
+    def __init__(self) -> None:
+        self.types: set[str] = set()
+        self.objects: dict[str, str] = {}
+        self.relations: dict[str, Relation] = {}
+        self.global_patterns: dict[str, RawPattern] = {}
+        self.global_rules: dict[str, RawRule] = {}
+        self.theories: dict[str, RawTheory] = {}
+        self.realities: dict[str, RawReality] = {}
+        self.main_facts: list[RawFact] = []
+        self.actions: list[RawAction] = []
+        self.assuming_blocks: list[RawAssumingBlock] = []
+        self.descriptions: list[str] = []
+
+
+class Program:
+    def __init__(self) -> None:
+        self.types: set[str] = set()
+        self.objects: dict[str, str] = {}
+        self.relations: dict[str, Relation] = {}
+        self.global_patterns: dict[str, Pattern] = {}
+        self.global_rules: dict[str, Rule] = {}
+        self.theories: dict[str, Theory] = {}
+        self.realities: dict[str, Reality] = {}
+        self.actions: list[Action] = []
+        self.assuming_blocks: list[AssumingBlock] = []
+        self.descriptions: list[str] = []
+
+
+# -----------------------------
+# Parser transformer
+# -----------------------------
 
 
 class AxomTransformer(Transformer):
     def statement(self, items):
         return items[0]
+
+    def import_decl(self, items):
+        return ("import", ast.literal_eval(str(items[0])))
 
     def type_decl(self, items):
         return ("type", str(items[0]))
@@ -121,30 +281,47 @@ class AxomTransformer(Transformer):
         return items[0]
 
     def open_item(self, _items):
-        return "open"
+        return ("open", True)
 
     def closed_item(self, _items):
-        return "closed"
+        return ("closed", True)
+
+    def symmetric_item(self, _items):
+        return ("symmetric", True)
+
+    def transitive_item(self, _items):
+        return ("transitive", True)
+
+    def inverse_item(self, items):
+        return ("inverseOf", str(items[-1]))
 
     def relation_end(self, items):
         metadata = {
             "meaning": None,
             "closed": False,
+            "symmetric": False,
+            "transitive": False,
+            "inverseOf": None,
         }
 
-        for item in items:
-            if item == "open":
+        for key, value in items:
+            if key == "open":
                 metadata["closed"] = False
-            elif item == "closed":
+            elif key == "closed":
                 metadata["closed"] = True
-            elif isinstance(item, tuple) and item[0] == "meaning":
-                metadata["meaning"] = item[1]
+            elif key == "meaning":
+                metadata["meaning"] = value
+            elif key == "symmetric":
+                metadata["symmetric"] = True
+            elif key == "transitive":
+                metadata["transitive"] = True
+            elif key == "inverseOf":
+                metadata["inverseOf"] = value
 
         return metadata
 
     def relation_decl(self, items):
         name = str(items[0])
-
         if len(items) == 2:
             args = tuple()
             metadata = items[1]
@@ -157,81 +334,27 @@ class AxomTransformer(Transformer):
             Relation(
                 name=name,
                 args=args,
-                meaning=metadata.get("meaning"),
-                closed=metadata.get("closed", False),
+                meaning=metadata["meaning"],
+                closed=metadata["closed"],
+                symmetric=metadata["symmetric"],
+                transitive=metadata["transitive"],
+                inverse_of=metadata["inverseOf"],
             ),
         )
 
-    def pattern_decl(self, items):
+    def positional_arg(self, items):
+        return CallArg(None, str(items[0]))
+
+    def named_arg(self, items):
+        return CallArg(str(items[0]), str(items[1]))
+
+    def call_args(self, items):
+        return tuple(items)
+
+    def predicate(self, items):
         name = str(items[0])
-
-        if len(items) == 2:
-            args = tuple()
-            conditions = items[1]
-        else:
-            args = items[1]
-            conditions = items[2]
-
-        return ("pattern", Pattern(name, args, tuple(conditions)))
-
-    def rule_decl(self, items):
-        name = str(items[0])
-
-        if len(items) == 2:
-            variables = tuple()
-            metadata, conditions, inferences = items[1]
-        else:
-            variables = items[1]
-            metadata, conditions, inferences = items[2]
-
-        return (
-            "rule",
-            Rule(
-                name=name,
-                variables=variables,
-                conditions=tuple(conditions),
-                inferences=tuple(inferences),
-                meaning=metadata.get("meaning"),
-            ),
-        )
-
-    def rule_body(self, items):
-        metadata = {}
-        conditions = []
-        inferences = []
-
-        for item in items:
-            if isinstance(item, tuple) and item and item[0] == "meaning":
-                metadata[item[0]] = item[1]
-            elif isinstance(item, list):
-                conditions = item
-            else:
-                inferences.append(item)
-
-        return metadata, conditions, inferences
-
-    def fact_decl(self, items):
-        truth, predicate = items[0]
-        time = items[1] if len(items) > 1 else ATEMPORAL
-        return ("fact", Fact(truth, predicate, time))
-
-    def query_decl(self, items):
-        predicate = items[0]
-        time = items[1] if len(items) > 1 else ATEMPORAL
-        return ("query", predicate, time)
-
-    def find_decl(self, items):
-        predicate = items[0]
-        time = items[1] if len(items) > 1 else ATEMPORAL
-        return ("find", predicate, time)
-
-    def explain_decl(self, items):
-        predicate = items[0]
-        time = items[1] if len(items) > 1 else ATEMPORAL
-        return ("explain", predicate, time)
-
-    def describe_decl(self, items):
-        return ("describe", str(items[0]))
+        args = items[1] if len(items) > 1 else tuple()
+        return RawPredicate(name, args)
 
     def true_predicate(self, items):
         return ("true", items[0])
@@ -239,22 +362,173 @@ class AxomTransformer(Transformer):
     def false_predicate(self, items):
         return ("false", items[0])
 
+    def fact_decl(self, items):
+        truth, predicate = items[0]
+        time = items[1] if len(items) > 1 else ATEMPORAL
+        return ("fact", RawFact(truth, predicate, time))
+
+    def query_decl(self, items):
+        predicate = items[0]
+        time = ATEMPORAL
+        reality = None
+
+        for item in items[1:]:
+            if isinstance(item, TimeSpec):
+                time = item
+            elif isinstance(item, tuple) and item[0] == "in":
+                reality = item[1]
+
+        return ("query", RawAction("query", predicate, time, reality))
+
+    def find_decl(self, items):
+        predicate = items[0]
+        time = ATEMPORAL
+        reality = None
+
+        for item in items[1:]:
+            if isinstance(item, TimeSpec):
+                time = item
+            elif isinstance(item, tuple) and item[0] == "in":
+                reality = item[1]
+
+        return ("find", RawAction("find", predicate, time, reality))
+
+    def explain_decl(self, items):
+        predicate = items[0]
+        time = ATEMPORAL
+        reality = None
+
+        for item in items[1:]:
+            if isinstance(item, TimeSpec):
+                time = item
+            elif isinstance(item, tuple) and item[0] == "in":
+                reality = item[1]
+
+        return ("explain", RawAction("explain", predicate, time, reality))
+
+    def in_clause(self, items):
+        return ("in", str(items[0]))
+
+    def describe_decl(self, items):
+        return ("describe", str(items[0]))
+
+    def positive_condition(self, items):
+        return RawAtom(items[0], naf=False)
+
+    def naf_condition(self, items):
+        return RawAtom(items[0], naf=True)
+
+    def and_expr(self, items):
+        if len(items) == 1:
+            return items[0]
+        return AndExpr(tuple(items))
+
+    def or_expr(self, items):
+        if len(items) == 1:
+            return items[0]
+        return OrExpr(tuple(items))
+
+    def condition(self, items):
+        return items[0]
+
+    def pattern_decl(self, items):
+        name = str(items[0])
+        if len(items) == 2:
+            args = tuple()
+            condition = items[1]
+        else:
+            args = items[1]
+            condition = items[2]
+        return ("pattern", RawPattern(name, args, condition))
+
     def infer_stmt(self, items):
         return items[0]
 
-    def condition(self, items):
-        return list(items)
+    def rule_body(self, items):
+        meaning = None
+        condition = None
+        inferences = []
 
-    def positive_condition(self, items):
-        return Condition(items[0], naf=False)
+        for item in items:
+            if isinstance(item, tuple) and item and item[0] == "meaning":
+                meaning = item[1]
+            elif isinstance(item, (RawAtom, AndExpr, OrExpr)):
+                condition = item
+            else:
+                inferences.append(item)
 
-    def naf_condition(self, items):
-        return Condition(items[0], naf=True)
+        if condition is None:
+            raise AxomError("rule body is missing when condition")
 
-    def predicate(self, items):
+        return meaning, condition, tuple(inferences)
+
+    def rule_decl(self, items):
         name = str(items[0])
-        args = tuple(str(item) for item in items[1:])
-        return name, args
+        if len(items) == 2:
+            variables = tuple()
+            meaning, condition, inferences = items[1]
+        else:
+            variables = items[1]
+            meaning, condition, inferences = items[2]
+
+        return ("rule", RawRule(name, variables, condition, inferences, meaning))
+
+    def theory_statement(self, items):
+        return items[0]
+
+    def theory_decl(self, items):
+        name = str(items[0])
+        patterns: dict[str, RawPattern] = {}
+        rules: dict[str, RawRule] = {}
+
+        for kind, value in items[1:]:
+            if kind == "pattern":
+                patterns[value.name] = value
+            elif kind == "rule":
+                rules[value.name] = value
+
+        return ("theory", RawTheory(name, patterns, rules))
+
+    def using_clause(self, items):
+        return tuple(str(item) for item in items)
+
+    def reality_statement(self, items):
+        return items[0]
+
+    def reality_decl(self, items):
+        name = str(items[0])
+        using: tuple[str, ...] = tuple()
+        facts: list[RawFact] = []
+
+        for item in items[1:]:
+            if isinstance(item, tuple) and item and item[0] == "fact":
+                facts.append(item[1])
+            elif isinstance(item, tuple):
+                using = item
+
+        return ("reality", RawReality(name, using, tuple(facts)))
+
+    def single_assumption(self, items):
+        truth, predicate = items[0]
+        time = items[1] if len(items) > 1 else ATEMPORAL
+        return (RawFact(truth, predicate, time),)
+
+    def assumption_fact(self, items):
+        truth, predicate = items[0]
+        time = items[1] if len(items) > 1 else ATEMPORAL
+        return RawFact(truth, predicate, time)
+
+    def multi_assumption(self, items):
+        return tuple(items)
+
+    def scoped_action(self, items):
+        return items[0][1]
+
+    def assuming_decl(self, items):
+        assumptions = items[0]
+        base_reality = str(items[1])
+        actions = tuple(items[2:])
+        return ("assuming", RawAssumingBlock(assumptions, base_reality, actions))
 
     def term(self, items):
         return str(items[0])
@@ -266,10 +540,8 @@ class AxomTransformer(Transformer):
     def time_range(self, items):
         start = int(str(items[0]))
         end = int(str(items[1]))
-
         if end < start:
             raise AxomError(f"invalid time range [{start}, {end}]")
-
         return TimeSpec("RANGE", start, end)
 
     def time_always(self, _items):
@@ -285,6 +557,11 @@ class AxomTransformer(Transformer):
         return str(token)
 
 
+# -----------------------------
+# Formatting and utilities
+# -----------------------------
+
+
 def is_variable(term: str) -> bool:
     return term != "_" and bool(term) and term[0].islower()
 
@@ -294,12 +571,25 @@ def is_anonymous(term: str) -> bool:
 
 
 def variables_in(predicate: Predicate) -> set[str]:
-    return {term for term in predicate[1] if is_variable(term)}
+    return {term for term in predicate.args if is_variable(term)}
+
+
+def variables_in_raw(predicate: RawPredicate) -> set[str]:
+    return {arg.term for arg in predicate.args if is_variable(arg.term)}
 
 
 def format_predicate(predicate: Predicate) -> str:
-    name, args = predicate
-    return f"{name}({', '.join(args)})"
+    return f"{predicate.name}({', '.join(predicate.args)})"
+
+
+def format_raw_predicate(predicate: RawPredicate) -> str:
+    parts = []
+    for arg in predicate.args:
+        if arg.role is None:
+            parts.append(arg.term)
+        else:
+            parts.append(f"{arg.role} = {arg.term}")
+    return f"{predicate.name}({', '.join(parts)})"
 
 
 def format_truth_predicate(truth: Truth, predicate: Predicate) -> str:
@@ -325,9 +615,15 @@ def format_relation(relation: Relation) -> str:
     return f"{relation.name}({args})"
 
 
-def format_condition(condition: Condition) -> str:
-    prefix = "not " if condition.naf else ""
-    return prefix + format_predicate(condition.predicate)
+def format_expr(expr: ConditionExpr) -> str:
+    if isinstance(expr, Atom):
+        prefix = "not " if expr.naf else ""
+        return prefix + format_predicate(expr.predicate)
+    if isinstance(expr, AndExpr):
+        return " and ".join(format_expr(item) for item in expr.items)
+    if isinstance(expr, OrExpr):
+        return " or ".join(format_expr(item) for item in expr.items)
+    return str(expr)
 
 
 def applies_at(fact_time: TimeSpec, query_time: TimeSpec) -> bool:
@@ -342,188 +638,331 @@ def applies_at(fact_time: TimeSpec, query_time: TimeSpec) -> bool:
 
     if query_time.kind == "POINT":
         point = query_time.start
-
         if fact_time.kind == "POINT":
             return fact_time.start == point
-
         if fact_time.kind == "RANGE":
             return fact_time.start <= point <= fact_time.end
 
     if query_time.kind == "RANGE":
         if fact_time.kind == "POINT":
             return query_time.start <= fact_time.start <= query_time.end
-
         if fact_time.kind == "RANGE":
-            return not (
-                fact_time.end < query_time.start
-                or fact_time.start > query_time.end
-            )
+            return not (fact_time.end < query_time.start or fact_time.start > query_time.end)
 
     return False
 
 
-def canonicalize_predicate(predicate: Predicate) -> Predicate:
-    name, args = predicate
-    counter = 0
-    new_args = []
-
-    for arg in args:
-        if is_anonymous(arg):
-            new_args.append(f"__anon_{counter}")
-            counter += 1
-        else:
-            new_args.append(arg)
-
-    return name, tuple(new_args)
+def resolve_binding(term: str, bindings: Bindings) -> str:
+    seen: set[str] = set()
+    while is_variable(term) and term in bindings and bindings[term] != term and term not in seen:
+        seen.add(term)
+        term = bindings[term]
+    return term
 
 
 def apply_bindings(predicate: Predicate, bindings: Bindings) -> Predicate:
-    name, args = predicate
     resolved = []
-
-    for arg in args:
+    for arg in predicate.args:
         if is_anonymous(arg):
             resolved.append(arg)
         else:
-            resolved.append(bindings.get(arg, arg))
+            resolved.append(resolve_binding(arg, bindings))
+    return Predicate(predicate.name, tuple(resolved))
 
-    return name, tuple(resolved)
+
+def is_ground(predicate: Predicate) -> bool:
+    return all(not is_variable(arg) and not is_anonymous(arg) for arg in predicate.args)
 
 
 def merge_bindings(left: Bindings, right: Bindings) -> Optional[Bindings]:
-    merged = dict(left)
-
+    result = dict(left)
     for key, value in right.items():
-        if key in merged and merged[key] != value:
+        if key in result and result[key] != value:
             return None
-
-        merged[key] = value
-
-    return merged
+        result[key] = value
+    return result
 
 
-def unify(left: Predicate, right: Predicate, bindings: Optional[Bindings] = None) -> Optional[Bindings]:
+def unify_pattern_with_ground(pattern: Predicate, ground: Predicate, bindings: Optional[Bindings] = None) -> Optional[Bindings]:
     if bindings is None:
         bindings = {}
 
-    left_name, left_args = left
-    right_name, right_args = right
-
-    if left_name != right_name:
-        return None
-
-    if len(left_args) != len(right_args):
+    if pattern.name != ground.name or len(pattern.args) != len(ground.args):
         return None
 
     result = dict(bindings)
 
-    for left_arg, right_arg in zip(left_args, right_args):
-        if is_anonymous(left_arg) or is_anonymous(right_arg):
+    for left, right in zip(pattern.args, ground.args):
+        if is_anonymous(left):
             continue
 
-        left_bound = result.get(left_arg, left_arg) if is_variable(left_arg) else left_arg
-        right_bound = result.get(right_arg, right_arg) if is_variable(right_arg) else right_arg
-
-        if is_variable(left_bound):
-            result[left_bound] = right_bound
-        elif is_variable(right_bound):
-            result[right_bound] = left_bound
-        elif left_bound != right_bound:
+        if is_variable(left):
+            bound = result.get(left)
+            if bound is None or bound == left:
+                result[left] = right
+            elif resolve_binding(bound, result) != right:
+                return None
+        elif left != right:
             return None
 
     return result
 
 
-def is_ground(predicate: Predicate) -> bool:
-    return not any(is_variable(arg) or is_anonymous(arg) for arg in predicate[1])
+def unify_patterns(left: Predicate, right: Predicate, bindings: Optional[Bindings] = None) -> Optional[Bindings]:
+    if bindings is None:
+        bindings = {}
+
+    if left.name != right.name or len(left.args) != len(right.args):
+        return None
+
+    result = dict(bindings)
+
+    def resolve(term: str) -> str:
+        while is_variable(term) and term in result and result[term] != term:
+            term = result[term]
+        return term
+
+    for a, b in zip(left.args, right.args):
+        if is_anonymous(a) or is_anonymous(b):
+            continue
+
+        a = resolve(a)
+        b = resolve(b)
+
+        if is_variable(a):
+            if a != b:
+                result[a] = b
+        elif is_variable(b):
+            if a != b:
+                result[b] = a
+        elif a != b:
+            return None
+
+    return result
 
 
-class Program:
-    def __init__(self) -> None:
-        self.types: set[str] = set()
-        self.objects: dict[str, str] = {}
-        self.relations: dict[str, Relation] = {}
-        self.patterns: dict[str, Pattern] = {}
-        self.rules: dict[str, Rule] = {}
-
-        self.facts: list[Fact] = []
-        self.facts_by_relation: dict[tuple[Truth, str], list[Fact]] = {}
-
-        self.clauses_by_head: dict[tuple[Truth, str], list[Clause]] = {}
-
-        self.queries: list[tuple[Predicate, TimeSpec]] = []
-        self.finds: list[tuple[Predicate, TimeSpec]] = []
-        self.explanations: list[tuple[Predicate, TimeSpec]] = []
-        self.descriptions: list[str] = []
-
-    def add_fact(self, fact: Fact) -> None:
-        self.facts.append(fact)
-        key = (fact.truth, fact.predicate[0])
-        self.facts_by_relation.setdefault(key, []).append(fact)
-
-    def add_rule(self, rule: Rule) -> None:
-        self.rules[rule.name] = rule
-
-        for truth, head in rule.inferences:
-            clause = Clause(
-                truth=truth,
-                head=head,
-                body=rule.conditions,
-                rule_name=rule.name,
-                rule_meaning=rule.meaning,
-            )
-
-            self.clauses_by_head.setdefault((truth, head[0]), []).append(clause)
+# -----------------------------
+# Loading and flattening imports
+# -----------------------------
 
 
-def relation_or_pattern_arity(program: Program, name: str) -> int:
+def parse_file(path: Path) -> list[tuple]:
+    grammar_path = Path(__file__).resolve().parent / "grammar.lark"
+    if not grammar_path.exists():
+        grammar_path = Path.cwd() / "grammar.lark"
+
+    with open(grammar_path, encoding="utf-8") as file:
+        grammar = file.read()
+
+    parser = Lark(grammar, start="start", parser="lalr", transformer=AxomTransformer())
+
+    with open(path, encoding="utf-8") as file:
+        source = file.read()
+
+    try:
+        tree = parser.parse(source)
+    except UnexpectedInput as error:
+        raise AxomError(str(error)) from error
+
+    return list(tree.children)
+
+
+def load_statements(filename: str) -> list[tuple]:
+    root = Path(filename).resolve()
+    visited: set[Path] = set()
+
+    def load(path: Path) -> list[tuple]:
+        path = path.resolve()
+        if path in visited:
+            return []
+        visited.add(path)
+
+        statements = []
+        for statement in parse_file(path):
+            if statement[0] == "import":
+                import_path = (path.parent / statement[1]).resolve()
+                statements.extend(load(import_path))
+            else:
+                statements.append(statement)
+        return statements
+
+    return load(root)
+
+
+# -----------------------------
+# Program building and validation
+# -----------------------------
+
+
+def add_unique(mapping: dict, key: str, value: Any, kind: str) -> None:
+    if key in mapping:
+        raise AxomError(f"duplicate {kind}: {key}")
+    mapping[key] = value
+
+
+def build_raw_program(statements: list[tuple]) -> RawProgram:
+    program = RawProgram()
+
+    for statement in statements:
+        kind = statement[0]
+
+        if kind == "type":
+            if statement[1] in program.types:
+                raise AxomError(f"duplicate type: {statement[1]}")
+            program.types.add(statement[1])
+
+        elif kind == "object":
+            add_unique(program.objects, statement[1], statement[2], "object")
+
+        elif kind == "relation":
+            relation = statement[1]
+            add_unique(program.relations, relation.name, relation, "relation")
+
+        elif kind == "pattern":
+            pattern = statement[1]
+            add_unique(program.global_patterns, pattern.name, pattern, "pattern")
+
+        elif kind == "rule":
+            rule = statement[1]
+            add_unique(program.global_rules, rule.name, rule, "rule")
+
+        elif kind == "theory":
+            theory = statement[1]
+            add_unique(program.theories, theory.name, theory, "theory")
+
+        elif kind == "reality":
+            reality = statement[1]
+            add_unique(program.realities, reality.name, reality, "reality")
+
+        elif kind == "fact":
+            program.main_facts.append(statement[1])
+
+        elif kind in {"query", "find", "explain"}:
+            program.actions.append(statement[1])
+
+        elif kind == "describe":
+            program.descriptions.append(statement[1])
+
+        elif kind == "assuming":
+            program.assuming_blocks.append(statement[1])
+
+    return program
+
+
+def signature_for(program: RawProgram | Program, name: str, allow_patterns: bool = True) -> tuple[TypedArg, ...]:
     if name in program.relations:
-        return len(program.relations[name].args)
+        return program.relations[name].args
 
-    if name in program.patterns:
-        return len(program.patterns[name].args)
+    if allow_patterns:
+        if isinstance(program, RawProgram):
+            if name in program.global_patterns:
+                return program.global_patterns[name].args
+            for theory in program.theories.values():
+                if name in theory.patterns:
+                    return theory.patterns[name].args
+        else:
+            if name in program.global_patterns:
+                return program.global_patterns[name].args
+            for theory in program.theories.values():
+                if name in theory.patterns:
+                    return theory.patterns[name].args
 
-    raise AxomError(f"{name} is neither a declared relation nor a pattern")
+    raise AxomError(f"unknown relation or pattern: {name}")
 
 
-def expected_arg_types(program: Program, name: str) -> tuple[str, ...]:
-    if name in program.relations:
-        return tuple(arg.type_name for arg in program.relations[name].args)
-
-    if name in program.patterns:
-        return tuple(arg.type_name for arg in program.patterns[name].args)
-
-    raise AxomError(f"{name} is neither a declared relation nor a pattern")
-
-
-def validate_predicate(
-    program: Program,
-    predicate: Predicate,
-    variable_types: Optional[dict[str, str]],
-    allow_variables: bool,
+def normalize_predicate(
+    raw: RawPredicate,
+    program: RawProgram,
+    *,
     allow_patterns: bool,
     context: str,
-) -> None:
-    name, args = predicate
+) -> Predicate:
+    name = raw.name
 
-    if name in program.patterns:
-        if not allow_patterns:
-            raise AxomError(f"{context}: pattern {name} is not allowed here")
-    elif name not in program.relations:
-        raise AxomError(f"{context}: relation or pattern {name} is not declared")
+    if name not in program.relations:
+        pattern_exists = allow_patterns and (
+            name in program.global_patterns or any(name in t.patterns for t in program.theories.values())
+        )
+        if not pattern_exists:
+            raise AxomError(f"{context}: {name} is not a declared relation or pattern")
 
-    expected_types = expected_arg_types(program, name)
+    signature = signature_for(program, name, allow_patterns=allow_patterns)
 
-    if len(args) != len(expected_types):
+    if len(raw.args) != len(signature):
         raise AxomError(
-            f"{context}: {format_predicate(predicate)} has arity {len(args)}, "
-            f"but {name} expects {len(expected_types)}"
+            f"{context}: {format_raw_predicate(raw)} has arity {len(raw.args)}, "
+            f"but {name} expects {len(signature)}"
+        )
+
+    has_named = any(arg.role is not None for arg in raw.args)
+    has_positional = any(arg.role is None for arg in raw.args)
+
+    if has_named and has_positional:
+        raise AxomError(f"{context}: cannot mix positional and named arguments in {format_raw_predicate(raw)}")
+
+    if not has_named:
+        return Predicate(name, tuple(arg.term for arg in raw.args))
+
+    expected_roles = [arg.name for arg in signature]
+    role_to_term: dict[str, str] = {}
+
+    for arg in raw.args:
+        assert arg.role is not None
+        if arg.role not in expected_roles:
+            raise AxomError(f"{context}: {name} has no argument role named {arg.role}")
+        if arg.role in role_to_term:
+            raise AxomError(f"{context}: duplicate named argument {arg.role} in {format_raw_predicate(raw)}")
+        role_to_term[arg.role] = arg.term
+
+    missing = [role for role in expected_roles if role not in role_to_term]
+    if missing:
+        raise AxomError(f"{context}: missing named argument(s) for {name}: {', '.join(missing)}")
+
+    return Predicate(name, tuple(role_to_term[role] for role in expected_roles))
+
+
+def normalize_expr(raw: RawConditionExpr, program: RawProgram, context: str) -> ConditionExpr:
+    if isinstance(raw, RawAtom):
+        return Atom(
+            normalize_predicate(raw.predicate, program, allow_patterns=True, context=context),
+            naf=raw.naf,
+        )
+    if isinstance(raw, AndExpr):
+        return AndExpr(tuple(normalize_expr(item, program, context) for item in raw.items))
+    if isinstance(raw, OrExpr):
+        return OrExpr(tuple(normalize_expr(item, program, context) for item in raw.items))
+    raise AxomError(f"{context}: invalid condition expression")
+
+
+def type_check_predicate(
+    predicate: Predicate,
+    program: Program,
+    variable_types: Optional[dict[str, str]],
+    *,
+    allow_variables: bool,
+    allow_patterns: bool,
+    require_declared_variables: bool,
+    context: str,
+) -> None:
+    if predicate.name in program.relations:
+        signature = program.relations[predicate.name].args
+    elif allow_patterns and predicate.name in program.global_patterns:
+        signature = program.global_patterns[predicate.name].args
+    elif allow_patterns and any(predicate.name in t.patterns for t in program.theories.values()):
+        signature = next(t.patterns[predicate.name].args for t in program.theories.values() if predicate.name in t.patterns)
+    else:
+        raise AxomError(f"{context}: unknown relation or pattern {predicate.name}")
+
+    if len(predicate.args) != len(signature):
+        raise AxomError(
+            f"{context}: {format_predicate(predicate)} has arity {len(predicate.args)}, "
+            f"but {predicate.name} expects {len(signature)}"
         )
 
     if variable_types is None:
         variable_types = {}
 
-    for term, expected_type in zip(args, expected_types):
+    for term, expected in zip(predicate.args, signature):
         if is_anonymous(term):
             continue
 
@@ -532,520 +971,756 @@ def validate_predicate(
                 raise AxomError(f"{context}: variable {term} is not allowed here")
 
             previous = variable_types.get(term)
+            if require_declared_variables and previous is None:
+                raise AxomError(f"{context}: variable {term} is not declared")
 
-            if previous is not None and previous != expected_type:
+            if previous is not None and previous != expected.type_name:
                 raise AxomError(
-                    f"{context}: variable {term} used as both "
-                    f"{previous} and {expected_type}"
+                    f"{context}: variable {term} used as both {previous} and {expected.type_name}"
                 )
 
-            variable_types[term] = expected_type
+            variable_types[term] = expected.type_name
             continue
 
         if term not in program.objects:
             raise AxomError(f"{context}: object {term} is not declared")
 
-        actual_type = program.objects[term]
-
-        if actual_type != expected_type:
+        actual = program.objects[term]
+        if actual != expected.type_name:
             raise AxomError(
-                f"{context}: object {term} has type {actual_type}, "
-                f"but {name} expects {expected_type}"
+                f"{context}: object {term} has type {actual}, but {predicate.name} expects {expected.type_name}"
             )
 
 
-def validate_program(program: Program) -> None:
+def expr_atoms(expr: ConditionExpr) -> Iterable[Atom]:
+    if isinstance(expr, Atom):
+        yield expr
+    elif isinstance(expr, (AndExpr, OrExpr)):
+        for item in expr.items:
+            yield from expr_atoms(item)
+
+
+def expr_branch_bound_sets(expr: ConditionExpr, initially_bound: set[str]) -> list[set[str]]:
+    if isinstance(expr, Atom):
+        if expr.naf:
+            return [set(initially_bound)]
+        return [set(initially_bound) | variables_in(expr.predicate)]
+
+    if isinstance(expr, AndExpr):
+        states = [set(initially_bound)]
+        for item in expr.items:
+            next_states: list[set[str]] = []
+            for state in states:
+                next_states.extend(expr_branch_bound_sets(item, state))
+            states = next_states
+        return states
+
+    if isinstance(expr, OrExpr):
+        states = []
+        for item in expr.items:
+            states.extend(expr_branch_bound_sets(item, set(initially_bound)))
+        return states
+
+    return [set(initially_bound)]
+
+
+def validate_expr_safety(expr: ConditionExpr, program: Program, declared: dict[str, str], context: str) -> None:
+    def validate(expr: ConditionExpr, bound: set[str]) -> list[set[str]]:
+        if isinstance(expr, Atom):
+            type_check_predicate(
+                expr.predicate,
+                program,
+                declared,
+                allow_variables=True,
+                allow_patterns=True,
+                require_declared_variables=True,
+                context=context,
+            )
+
+            vars_here = variables_in(expr.predicate)
+
+            if expr.naf:
+                unsafe = vars_here - bound
+                if unsafe:
+                    raise AxomError(
+                        f"{context}: unsafe negation uses unbound variable(s): {', '.join(sorted(unsafe))}"
+                    )
+
+                if expr.predicate.name in program.relations:
+                    relation = program.relations[expr.predicate.name]
+                    if not relation.closed:
+                        raise AxomError(
+                            f"{context}: not {format_predicate(expr.predicate)} requires relation {relation.name} to be closed"
+                        )
+                else:
+                    raise AxomError(f"{context}: not cannot be used with pattern {expr.predicate.name}")
+
+                return [set(bound)]
+
+            return [set(bound) | vars_here]
+
+        if isinstance(expr, AndExpr):
+            states = [set(bound)]
+            for item in expr.items:
+                next_states: list[set[str]] = []
+                for state in states:
+                    next_states.extend(validate(item, state))
+                states = next_states
+            return states
+
+        if isinstance(expr, OrExpr):
+            states = []
+            for item in expr.items:
+                states.extend(validate(item, set(bound)))
+            return states
+
+        raise AxomError(f"{context}: invalid expression")
+
+    validate(expr, set())
+
+
+def normalize_rule(raw: RawRule, raw_program: RawProgram, program: Program, context: str) -> Rule:
+    variable_types = {arg.name: arg.type_name for arg in raw.variables}
+
+    if len(variable_types) != len(raw.variables):
+        raise AxomError(f"{context}: duplicate rule variable")
+
+    for arg in raw.variables:
+        if arg.type_name not in program.types:
+            raise AxomError(f"{context}: variable {arg.name} uses undeclared type {arg.type_name}")
+        if not is_variable(arg.name):
+            raise AxomError(f"{context}: rule variable {arg.name} must start with lowercase")
+
+    condition = normalize_expr(raw.condition, raw_program, context)
+    declared = dict(variable_types)
+
+    validate_expr_safety(condition, program, declared, context)
+
+    branch_bound_sets = expr_branch_bound_sets(condition, set())
+    inferences: list[tuple[Truth, Predicate]] = []
+
+    for truth, raw_head in raw.inferences:
+        head = normalize_predicate(raw_head, raw_program, allow_patterns=False, context=context)
+        type_check_predicate(
+            head,
+            program,
+            declared,
+            allow_variables=True,
+            allow_patterns=False,
+            require_declared_variables=True,
+            context=context,
+        )
+
+        head_vars = variables_in(head)
+        for bound in branch_bound_sets:
+            unbound = head_vars - bound
+            if unbound:
+                raise AxomError(
+                    f"{context}: inference uses variable(s) not bound on every branch: {', '.join(sorted(unbound))}"
+                )
+
+        inferences.append((truth, head))
+
+    return Rule(raw.name, raw.variables, condition, tuple(inferences), raw.meaning)
+
+
+def normalize_pattern(raw: RawPattern, raw_program: RawProgram, program: Program, context: str) -> Pattern:
+    variable_types = {arg.name: arg.type_name for arg in raw.args}
+
+    if len(variable_types) != len(raw.args):
+        raise AxomError(f"{context}: duplicate pattern variable")
+
+    for arg in raw.args:
+        if arg.type_name not in program.types:
+            raise AxomError(f"{context}: pattern variable {arg.name} uses undeclared type {arg.type_name}")
+        if not is_variable(arg.name):
+            raise AxomError(f"{context}: pattern variable {arg.name} must start with lowercase")
+
+    condition = normalize_expr(raw.condition, raw_program, context)
+    declared = dict(variable_types)
+
+    validate_expr_safety(condition, program, declared, context)
+
+    return Pattern(raw.name, raw.args, condition)
+
+
+def validate_relation_properties(program: Program) -> None:
+    for relation in program.relations.values():
+        if relation.symmetric:
+            if len(relation.args) != 2:
+                raise AxomError(f"relation {relation.name}: symmetric requires arity 2")
+            if relation.args[0].type_name != relation.args[1].type_name:
+                raise AxomError(f"relation {relation.name}: symmetric requires both arguments to have the same type")
+
+        if relation.transitive:
+            if len(relation.args) != 2:
+                raise AxomError(f"relation {relation.name}: transitive requires arity 2")
+            if relation.args[0].type_name != relation.args[1].type_name:
+                raise AxomError(f"relation {relation.name}: transitive requires both arguments to have the same type")
+
+        if relation.inverse_of is not None:
+            if len(relation.args) != 2:
+                raise AxomError(f"relation {relation.name}: inverseOf requires arity 2")
+            if relation.inverse_of not in program.relations:
+                raise AxomError(f"relation {relation.name}: inverseOf target {relation.inverse_of} is not declared")
+            other = program.relations[relation.inverse_of]
+            if len(other.args) != 2:
+                raise AxomError(f"relation {relation.name}: inverseOf target {other.name} must have arity 2")
+            if relation.args[0].type_name != other.args[1].type_name or relation.args[1].type_name != other.args[0].type_name:
+                raise AxomError(
+                    f"relation {relation.name}: inverseOf {other.name} requires reversed argument types"
+                )
+
+
+def synthetic_property_rules(program: Program) -> dict[str, Rule]:
+    rules: dict[str, Rule] = {}
+
+    for relation in program.relations.values():
+        if relation.symmetric:
+            t = relation.args[0].type_name
+            x = TypedArg("x", t)
+            y = TypedArg("y", t)
+            name = f"__symmetric_{relation.name}"
+            rules[name] = Rule(
+                name=name,
+                variables=(x, y),
+                condition=Atom(Predicate(relation.name, ("y", "x"))),
+                inferences=(("true", Predicate(relation.name, ("x", "y"))),),
+                meaning=f"{relation.name} is symmetric.",
+            )
+
+        if relation.transitive:
+            t = relation.args[0].type_name
+            x = TypedArg("x", t)
+            y = TypedArg("y", t)
+            z = TypedArg("z", t)
+            name = f"__transitive_{relation.name}"
+            rules[name] = Rule(
+                name=name,
+                variables=(x, y, z),
+                condition=AndExpr((
+                    Atom(Predicate(relation.name, ("x", "y"))),
+                    Atom(Predicate(relation.name, ("y", "z"))),
+                )),
+                inferences=(("true", Predicate(relation.name, ("x", "z"))),),
+                meaning=f"{relation.name} is transitive.",
+            )
+
+        if relation.inverse_of:
+            other = program.relations[relation.inverse_of]
+            x = TypedArg("x", relation.args[0].type_name)
+            y = TypedArg("y", relation.args[1].type_name)
+
+            name1 = f"__inverse_{relation.name}_from_{other.name}"
+            rules[name1] = Rule(
+                name=name1,
+                variables=(x, y),
+                condition=Atom(Predicate(other.name, ("y", "x"))),
+                inferences=(("true", Predicate(relation.name, ("x", "y"))),),
+                meaning=f"{relation.name} is the inverse of {other.name}.",
+            )
+
+            name2 = f"__inverse_{other.name}_from_{relation.name}"
+            if name2 not in rules:
+                rules[name2] = Rule(
+                    name=name2,
+                    variables=(x, y),
+                    condition=Atom(Predicate(relation.name, ("x", "y"))),
+                    inferences=(("true", Predicate(other.name, ("y", "x"))),),
+                    meaning=f"{other.name} is the inverse of {relation.name}.",
+                )
+
+    return rules
+
+
+def normalize_program(raw: RawProgram) -> Program:
+    program = Program()
+    program.types = set(raw.types)
+    program.objects = dict(raw.objects)
+    program.relations = dict(raw.relations)
+    program.descriptions = list(raw.descriptions)
+
+    # Validate object/type declarations.
     for object_name, type_name in program.objects.items():
         if type_name not in program.types:
             raise AxomError(f"object {object_name} uses undeclared type {type_name}")
 
     for relation in program.relations.values():
+        seen_roles = set()
         for arg in relation.args:
             if arg.type_name not in program.types:
-                raise AxomError(
-                    f"relation {relation.name} uses undeclared type {arg.type_name}"
-                )
+                raise AxomError(f"relation {relation.name} uses undeclared type {arg.type_name}")
+            if arg.name in seen_roles:
+                raise AxomError(f"relation {relation.name} has duplicate role {arg.name}")
+            seen_roles.add(arg.name)
 
-    for pattern in program.patterns.values():
-        variable_types = {arg.name: arg.type_name for arg in pattern.args}
+    # Prepare empty patterns/rules to make signatures available during normalization.
+    for name, raw_pattern in raw.global_patterns.items():
+        program.global_patterns[name] = Pattern(raw_pattern.name, raw_pattern.args, Atom(Predicate("__placeholder__", tuple())))
 
-        for arg in pattern.args:
-            if arg.type_name not in program.types:
-                raise AxomError(
-                    f"pattern {pattern.name} uses undeclared type {arg.type_name}"
-                )
-
-        for condition in pattern.conditions:
-            validate_predicate(
-                program=program,
-                predicate=condition.predicate,
-                variable_types=variable_types,
-                allow_variables=True,
-                allow_patterns=True,
-                context=f"pattern {pattern.name}",
+    for theory_name, raw_theory in raw.theories.items():
+        program.theories[theory_name] = Theory(theory_name, {}, {})
+        for name, raw_pattern in raw_theory.patterns.items():
+            program.theories[theory_name].patterns[name] = Pattern(
+                raw_pattern.name,
+                raw_pattern.args,
+                Atom(Predicate("__placeholder__", tuple())),
             )
 
-    for fact in program.facts:
-        validate_predicate(
-            program=program,
-            predicate=fact.predicate,
+    validate_relation_properties(program)
+
+    # Normalize patterns.
+    program.global_patterns = {
+        name: normalize_pattern(pattern, raw, program, f"pattern {name}")
+        for name, pattern in raw.global_patterns.items()
+    }
+
+    for theory_name, raw_theory in raw.theories.items():
+        patterns = {
+            name: normalize_pattern(pattern, raw, program, f"theory {theory_name} pattern {name}")
+            for name, pattern in raw_theory.patterns.items()
+        }
+        program.theories[theory_name] = Theory(theory_name, patterns, {})
+
+    # Normalize rules.
+    program.global_rules = {
+        name: normalize_rule(rule, raw, program, f"rule {name}")
+        for name, rule in raw.global_rules.items()
+    }
+
+    for theory_name, raw_theory in raw.theories.items():
+        rules = {
+            name: normalize_rule(rule, raw, program, f"theory {theory_name} rule {name}")
+            for name, rule in raw_theory.rules.items()
+        }
+        program.theories[theory_name] = Theory(theory_name, program.theories[theory_name].patterns, rules)
+
+    # Add synthetic property rules globally.
+    for name, rule in synthetic_property_rules(program).items():
+        if name not in program.global_rules:
+            program.global_rules[name] = rule
+
+    def normalize_fact(raw_fact: RawFact, context: str) -> Fact:
+        predicate = normalize_predicate(raw_fact.predicate, raw, allow_patterns=False, context=context)
+        type_check_predicate(
+            predicate,
+            program,
             variable_types=None,
             allow_variables=False,
             allow_patterns=False,
-            context="fact",
+            require_declared_variables=False,
+            context=context,
         )
+        return Fact(raw_fact.truth, predicate, raw_fact.time)
 
-    for rule in program.rules.values():
-        variable_types = {arg.name: arg.type_name for arg in rule.variables}
+    main_facts = tuple(normalize_fact(fact, "fact") for fact in raw.main_facts)
+    program.realities["Main"] = Reality("Main", tuple(), main_facts)
 
-        for arg in rule.variables:
-            if arg.type_name not in program.types:
-                raise AxomError(
-                    f"rule {rule.name} uses undeclared type {arg.type_name}"
-                )
+    for name, raw_reality in raw.realities.items():
+        if name == "Main":
+            raise AxomError("Main is a reserved reality name")
+        for theory_name in raw_reality.using:
+            if theory_name not in program.theories:
+                raise AxomError(f"reality {name} uses undeclared theory {theory_name}")
+        facts = tuple(normalize_fact(fact, f"reality {name} fact") for fact in raw_reality.facts)
+        program.realities[name] = Reality(name, raw_reality.using, facts)
 
-        bound_variables: set[str] = set()
-
-        for condition in rule.conditions:
-            validate_predicate(
-                program=program,
-                predicate=condition.predicate,
-                variable_types=variable_types,
-                allow_variables=True,
-                allow_patterns=True,
-                context=f"rule {rule.name}",
-            )
-
-            vars_here = variables_in(condition.predicate)
-
-            if condition.naf:
-                unsafe = vars_here - bound_variables
-
-                if unsafe:
-                    raise AxomError(
-                        f"rule {rule.name}: unsafe negation uses unbound variable(s): "
-                        + ", ".join(sorted(unsafe))
-                    )
-
-                if condition.predicate[0] in program.relations:
-                    relation = program.relations[condition.predicate[0]]
-
-                    if not relation.closed:
-                        raise AxomError(
-                            f"rule {rule.name}: not {format_predicate(condition.predicate)} "
-                            f"requires relation {relation.name} to be closed"
-                        )
-
-            else:
-                bound_variables.update(vars_here)
-
-        for truth, head in rule.inferences:
-            validate_predicate(
-                program=program,
-                predicate=head,
-                variable_types=variable_types,
-                allow_variables=True,
-                allow_patterns=False,
-                context=f"rule {rule.name}",
-            )
-
-            unbound = variables_in(head) - bound_variables
-
-            if unbound:
-                raise AxomError(
-                    f"rule {rule.name}: inference uses unbound variable(s): "
-                    + ", ".join(sorted(unbound))
-                )
-
-    for predicate, _time in program.queries:
-        validate_predicate(
-            program=program,
-            predicate=predicate,
-            variable_types=None,
-            allow_variables=False,
+    def normalize_action(raw_action: RawAction, context: str) -> Action:
+        predicate = normalize_predicate(raw_action.predicate, raw, allow_patterns=False, context=context)
+        allow_variables = raw_action.kind == "find"
+        type_check_predicate(
+            predicate,
+            program,
+            variable_types={},
+            allow_variables=allow_variables,
             allow_patterns=False,
-            context="query",
+            require_declared_variables=False,
+            context=context,
         )
+        if raw_action.kind in {"query", "explain"} and not is_ground(predicate):
+            raise AxomError(f"{context}: {raw_action.kind} requires concrete objects; use find for variables")
+        if raw_action.reality is not None and raw_action.reality not in program.realities:
+            raise AxomError(f"{context}: unknown reality {raw_action.reality}")
+        return Action(raw_action.kind, predicate, raw_action.time, raw_action.reality)
 
-    for predicate, _time in program.explanations:
-        validate_predicate(
-            program=program,
-            predicate=predicate,
-            variable_types=None,
-            allow_variables=False,
-            allow_patterns=False,
-            context="explain",
-        )
+    program.actions = [normalize_action(action, action.kind) for action in raw.actions]
 
-    for predicate, _time in program.finds:
-        variable_types: dict[str, str] = {}
+    for raw_block in raw.assuming_blocks:
+        if raw_block.base_reality not in program.realities:
+            raise AxomError(f"assuming: unknown reality {raw_block.base_reality}")
+        assumptions = tuple(normalize_fact(fact, "assuming fact") for fact in raw_block.assumptions)
+        actions = tuple(normalize_action(action, "assuming action") for action in raw_block.actions)
+        program.assuming_blocks.append(AssumingBlock(assumptions, raw_block.base_reality, actions))
 
-        validate_predicate(
-            program=program,
-            predicate=predicate,
-            variable_types=variable_types,
-            allow_variables=True,
-            allow_patterns=False,
-            context="find",
-        )
+    return program
 
 
-class Solver:
+# -----------------------------
+# Evaluator
+# -----------------------------
+
+
+class Evaluation:
+    def __init__(self, facts: set[FactKey], origins: dict[FactKey, Proof]) -> None:
+        self.facts = facts
+        self.origins = origins
+        self.index: dict[tuple[Truth, str], list[Predicate]] = {}
+        self.rebuild_index()
+
+    def rebuild_index(self) -> None:
+        self.index = {}
+        for key in self.facts:
+            self.index.setdefault((key.truth, key.predicate.name), []).append(key.predicate)
+
+    def has(self, truth: Truth, predicate: Predicate) -> bool:
+        return FactKey(truth, predicate) in self.facts
+
+    def add(self, truth: Truth, predicate: Predicate, proof: Proof) -> bool:
+        key = FactKey(truth, predicate)
+        if key in self.facts:
+            return False
+        self.facts.add(key)
+        self.origins[key] = proof
+        return True
+
+
+class Engine:
     def __init__(self, program: Program) -> None:
         self.program = program
 
-    def solve_truth(
-        self,
-        truth: Truth,
-        goal: Predicate,
-        time: TimeSpec,
-        bindings: Optional[Bindings] = None,
-        depth: int = 0,
-        visited: Optional[set[tuple[Truth, Predicate]]] = None,
-    ) -> Iterable[Solution]:
-        if bindings is None:
-            bindings = {}
+    def scope(self, reality_name: str) -> tuple[dict[str, Pattern], dict[str, Rule], Reality]:
+        if reality_name not in self.program.realities:
+            raise AxomError(f"unknown reality {reality_name}")
 
-        if visited is None:
-            visited = set()
+        reality = self.program.realities[reality_name]
+        patterns = dict(self.program.global_patterns)
+        rules = dict(self.program.global_rules)
 
-        goal = apply_bindings(goal, bindings)
-        visit_key = (truth, goal)
+        for theory_name in reality.using:
+            theory = self.program.theories[theory_name]
+            for name, pattern in theory.patterns.items():
+                if name in patterns:
+                    raise AxomError(f"reality {reality_name}: duplicate pattern in scope: {name}")
+                patterns[name] = pattern
+            for name, rule in theory.rules.items():
+                if name in rules:
+                    raise AxomError(f"reality {reality_name}: duplicate rule in scope: {name}")
+                rules[name] = rule
 
-        if visit_key in visited:
-            return
+        return patterns, rules, reality
 
-        next_visited = set(visited)
-        next_visited.add(visit_key)
+    def evaluate(self, reality_name: str, time: TimeSpec, extra_facts: tuple[Fact, ...] = tuple()) -> Evaluation:
+        patterns, rules, reality = self.scope(reality_name)
 
-        # 1. Facts
-        for fact in self.program.facts_by_relation.get((truth, goal[0]), []):
+        facts: set[FactKey] = set()
+        origins: dict[FactKey, Proof] = {}
+
+        for fact in tuple(reality.facts) + tuple(extra_facts):
             if not applies_at(fact.time, time):
                 continue
-
-            fact_predicate = fact.predicate
-            new_bindings = unify(goal, fact_predicate, bindings)
-
-            if new_bindings is None:
-                continue
-
-            yield Solution(
-                new_bindings,
-                Proof(
-                    truth=truth,
-                    predicate=apply_bindings(goal, new_bindings),
-                    source=f"fact {format_time(fact.time)}",
-                ),
+            key = FactKey(fact.truth, fact.predicate)
+            facts.add(key)
+            origins[key] = Proof(
+                truth=fact.truth,
+                predicate=fact.predicate,
+                source=f"fact {format_time(fact.time)}",
             )
 
-        # 2. Patterns. Patterns are positive-only virtual predicates.
-        if truth == "true" and goal[0] in self.program.patterns:
-            pattern = self.program.patterns[goal[0]]
-            pattern_head = (pattern.name, tuple(arg.name for arg in pattern.args))
-            new_bindings = unify(pattern_head, goal, bindings)
+        evaluation = Evaluation(facts, origins)
 
-            if new_bindings is not None:
-                for solution in self.solve_conditions(
-                    pattern.conditions,
-                    time,
-                    new_bindings,
-                    depth + 1,
-                    next_visited,
-                ):
-                    yield Solution(
-                        solution.bindings,
-                        Proof(
-                            truth="true",
-                            predicate=apply_bindings(goal, solution.bindings),
-                            source=f"pattern {pattern.name}",
-                            children=(solution.proof,),
-                        ),
-                    )
+        changed = True
+        while changed:
+            changed = False
+            evaluation.rebuild_index()
 
-        # 3. Rules
-        for clause in self.program.clauses_by_head.get((truth, goal[0]), []):
-            new_bindings = unify(clause.head, goal, bindings)
+            for rule in rules.values():
+                for context in self.eval_expr(rule.condition, patterns, evaluation, {}):
+                    for truth, head in rule.inferences:
+                        grounded = apply_bindings(head, context.bindings)
+                        if not is_ground(grounded):
+                            continue
 
-            if new_bindings is None:
-                continue
+                        proof = Proof(
+                            truth=truth,
+                            predicate=grounded,
+                            source=f"rule {rule.name}",
+                            meaning=rule.meaning,
+                            children=context.proofs,
+                            absent=context.absent,
+                        )
 
-            for body_solution in self.solve_conditions(
-                clause.body,
-                time,
-                new_bindings,
-                depth + 1,
-                next_visited,
-            ):
-                proven_head = apply_bindings(clause.head, body_solution.bindings)
+                        if evaluation.add(truth, grounded, proof):
+                            changed = True
 
-                yield Solution(
-                    body_solution.bindings,
-                    Proof(
-                        truth=truth,
-                        predicate=proven_head,
-                        source="rule",
-                        rule_name=clause.rule_name,
-                        rule_meaning=clause.rule_meaning,
-                        children=(body_solution.proof,),
-                    ),
-                )
+        evaluation.rebuild_index()
+        return evaluation
 
-    def solve_conditions(
+    def eval_expr(
         self,
-        conditions: tuple[Condition, ...],
-        time: TimeSpec,
+        expr: ConditionExpr,
+        patterns: dict[str, Pattern],
+        evaluation: Evaluation,
         bindings: Bindings,
-        depth: int,
-        visited: set[tuple[Truth, Predicate]],
-    ) -> Iterable[Solution]:
-        if not conditions:
-            yield Solution(
-                bindings,
-                Proof(
-                    truth="true",
-                    predicate=("__body__", tuple()),
-                    source="body",
-                ),
-            )
+    ) -> Iterable[EvalContext]:
+        if isinstance(expr, Atom):
+            yield from self.eval_atom(expr, patterns, evaluation, bindings)
             return
 
-        first = conditions[0]
-        rest = conditions[1:]
-        applied = apply_bindings(first.predicate, bindings)
+        if isinstance(expr, AndExpr):
+            contexts = [EvalContext(bindings)]
+            for item in expr.items:
+                next_contexts: list[EvalContext] = []
+                for context in contexts:
+                    for item_context in self.eval_expr(item, patterns, evaluation, context.bindings):
+                        merged_bindings = merge_bindings(context.bindings, item_context.bindings)
+                        if merged_bindings is None:
+                            continue
+                        next_contexts.append(
+                            EvalContext(
+                                merged_bindings,
+                                context.proofs + item_context.proofs,
+                                context.absent + item_context.absent,
+                            )
+                        )
+                contexts = next_contexts
+            yield from contexts
+            return
 
-        if first.naf:
-            if not is_ground(applied):
-                raise AxomError(
-                    f"unsafe negation at runtime: {format_predicate(first.predicate)}"
-                )
+        if isinstance(expr, OrExpr):
+            seen: set[tuple[tuple[tuple[str, str], ...], tuple[Predicate, ...]]] = set()
+            for item in expr.items:
+                for context in self.eval_expr(item, patterns, evaluation, dict(bindings)):
+                    key = (tuple(sorted(context.bindings.items())), context.absent)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    yield context
+            return
 
-            positive_exists = any(
-                self.solve_truth(
-                    "true",
-                    applied,
-                    time,
-                    bindings,
-                    depth + 1,
-                    visited,
-                )
-            )
+    def eval_atom(
+        self,
+        atom: Atom,
+        patterns: dict[str, Pattern],
+        evaluation: Evaluation,
+        bindings: Bindings,
+    ) -> Iterable[EvalContext]:
+        predicate = apply_bindings(atom.predicate, bindings)
 
-            if positive_exists:
+        if atom.naf:
+            if not is_ground(predicate):
+                raise AxomError(f"unsafe negation at runtime: {format_predicate(predicate)}")
+            if evaluation.has("true", predicate):
                 return
-
-            for rest_solution in self.solve_conditions(
-                rest,
-                time,
-                bindings,
-                depth + 1,
-                visited,
-            ):
-                yield Solution(
-                    rest_solution.bindings,
-                    Proof(
-                        truth="true",
-                        predicate=("__not__", tuple()),
-                        source="not",
-                        absent=(applied,),
-                        children=(rest_solution.proof,),
-                    ),
-                )
-
+            yield EvalContext(dict(bindings), tuple(), (predicate,))
             return
 
-        for first_solution in self.solve_truth(
-            "true",
-            applied,
-            time,
-            bindings,
-            depth + 1,
-            visited,
-        ):
-            for rest_solution in self.solve_conditions(
-                rest,
-                time,
-                first_solution.bindings,
-                depth + 1,
-                visited,
-            ):
-                yield Solution(
-                    rest_solution.bindings,
-                    Proof(
-                        truth="true",
-                        predicate=("__and__", tuple()),
-                        source="and",
-                        children=(first_solution.proof, rest_solution.proof),
-                    ),
+        if predicate.name in patterns:
+            pattern = patterns[predicate.name]
+            pattern_head = Predicate(pattern.name, tuple(arg.name for arg in pattern.args))
+            base_bindings = unify_patterns(pattern_head, predicate, bindings)
+            if base_bindings is None:
+                return
+            for context in self.eval_expr(pattern.condition, patterns, evaluation, base_bindings):
+                grounded = apply_bindings(predicate, context.bindings)
+                proof = Proof(
+                    truth="true",
+                    predicate=grounded,
+                    source=f"pattern {pattern.name}",
+                    children=context.proofs,
+                    absent=context.absent,
                 )
+                yield EvalContext(context.bindings, (proof,), tuple())
+            return
 
-    def status(self, predicate: Predicate, time: TimeSpec) -> str:
-        true_exists = any(self.solve_truth("true", predicate, time))
-        false_exists = any(self.solve_truth("false", predicate, time))
+        for fact_predicate in evaluation.index.get(("true", predicate.name), []):
+            new_bindings = unify_pattern_with_ground(predicate, fact_predicate, bindings)
+            if new_bindings is None:
+                continue
+            key = FactKey("true", fact_predicate)
+            proof = evaluation.origins[key]
+            yield EvalContext(new_bindings, (proof,), tuple())
+
+    def status(self, predicate: Predicate, reality_name: str, time: TimeSpec, extra_facts: tuple[Fact, ...] = tuple()) -> tuple[str, Evaluation]:
+        evaluation = self.evaluate(reality_name, time, extra_facts)
+        true_exists = evaluation.has("true", predicate)
+        false_exists = evaluation.has("false", predicate)
 
         if true_exists and false_exists:
-            return "conflict"
+            return "conflict", evaluation
         if true_exists:
-            return "true"
+            return "true", evaluation
         if false_exists:
-            return "false"
-        return "unknown"
+            return "false", evaluation
+        return "unknown", evaluation
 
-    def find(self, predicate: Predicate, time: TimeSpec) -> list[Bindings]:
-        results = []
+    def find(self, predicate: Predicate, reality_name: str, time: TimeSpec, extra_facts: tuple[Fact, ...] = tuple()) -> tuple[list[Bindings], Evaluation]:
+        evaluation = self.evaluate(reality_name, time, extra_facts)
+        results: list[Bindings] = []
+        query_vars = variables_in(predicate)
 
-        for solution in self.solve_truth("true", predicate, time):
-            bindings = {
-                key: value
-                for key, value in solution.bindings.items()
-                if key in variables_in(predicate)
-            }
+        for fact_predicate in evaluation.index.get(("true", predicate.name), []):
+            bindings = unify_pattern_with_ground(predicate, fact_predicate, {})
+            if bindings is None:
+                continue
+            filtered = {key: value for key, value in bindings.items() if key in query_vars}
+            if filtered not in results:
+                results.append(filtered)
 
-            if bindings not in results:
-                results.append(bindings)
+        return results, evaluation
 
-        return results
 
-    def explain(self, predicate: Predicate, time: TimeSpec) -> Optional[Proof]:
-        for solution in self.solve_truth("true", predicate, time):
-            return solution.proof
-
-        return None
+# -----------------------------
+# Output
+# -----------------------------
 
 
 def print_proof(proof: Proof, depth: int = 0) -> None:
     indent = "  " * depth
 
-    if proof.predicate[0] in {"__body__", "__and__"}:
-        for child in proof.children:
-            print_proof(child, depth)
-        return
-
-    if proof.predicate[0] == "__not__":
-        for absent in proof.absent:
-            print(f"{indent}- not {format_predicate(absent)}")
-        for child in proof.children:
-            print_proof(child, depth)
-        return
-
     if proof.source.startswith("fact"):
-        print(
-            f"{indent}- fact {format_truth_predicate(proof.truth, proof.predicate)} "
-            f"[{proof.source}]"
-        )
+        print(f"{indent}- fact {format_truth_predicate(proof.truth, proof.predicate)} [{proof.source}]")
         return
 
     if proof.source.startswith("pattern"):
-        print(f"{indent}- pattern {proof.source}: {format_predicate(proof.predicate)}")
+        print(f"{indent}- {proof.source}: {format_predicate(proof.predicate)}")
         for child in proof.children:
             print_proof(child, depth + 1)
+        for absent in proof.absent:
+            print(f"{indent}  - not {format_predicate(absent)}")
         return
 
-    if proof.source == "rule":
-        print(
-            f"{indent}- inferred {format_truth_predicate(proof.truth, proof.predicate)} "
-            f"by rule {proof.rule_name}"
-        )
-
-        if proof.rule_meaning:
-            print(f'{indent}  meaning: "{proof.rule_meaning}"')
-
+    if proof.source.startswith("rule"):
+        print(f"{indent}- inferred {format_truth_predicate(proof.truth, proof.predicate)} by {proof.source}")
+        if proof.meaning:
+            print(f'{indent}  meaning: "{proof.meaning}"')
         for child in proof.children:
             print_proof(child, depth + 1)
+        for absent in proof.absent:
+            print(f"{indent}  - not {format_predicate(absent)}")
+        return
 
-
-def load_program(filename: str):
-    grammar_path = Path(__file__).resolve().parent / "grammar.lark"
-
-    with open(grammar_path) as file:
-        grammar = file.read()
-
-    parser = Lark(
-        grammar,
-        start="start",
-        parser="lalr",
-        transformer=AxomTransformer(),
-    )
-
-    with open(filename) as file:
-        source = file.read()
-
-    return parser.parse(source)
-
-
-def build_program(tree) -> Program:
-    program = Program()
-
-    for statement in tree.children:
-        kind = statement[0]
-
-        if kind == "type":
-            program.types.add(statement[1])
-
-        elif kind == "object":
-            program.objects[statement[1]] = statement[2]
-
-        elif kind == "relation":
-            relation = statement[1]
-            program.relations[relation.name] = relation
-
-        elif kind == "pattern":
-            pattern = statement[1]
-            program.patterns[pattern.name] = pattern
-
-        elif kind == "fact":
-            program.add_fact(statement[1])
-
-        elif kind == "rule":
-            program.add_rule(statement[1])
-
-        elif kind == "query":
-            program.queries.append((statement[1], statement[2]))
-
-        elif kind == "find":
-            program.finds.append((statement[1], statement[2]))
-
-        elif kind == "explain":
-            program.explanations.append((statement[1], statement[2]))
-
-        elif kind == "describe":
-            program.descriptions.append(statement[1])
-
-    return program
+    print(f"{indent}- {format_truth_predicate(proof.truth, proof.predicate)} [{proof.source}]")
 
 
 def describe(program: Program, name: str) -> None:
     if name in program.relations:
         relation = program.relations[name]
-        status = "closed" if relation.closed else "open"
         print(f"relation {format_relation(relation)}")
-        print(f"mode: {status}")
+        print(f"mode: {'closed' if relation.closed else 'open'}")
+        if relation.symmetric:
+            print("property: symmetric")
+        if relation.transitive:
+            print("property: transitive")
+        if relation.inverse_of:
+            print(f"property: inverseOf {relation.inverse_of}")
         print(f"meaning: {relation.meaning or '<none>'}")
         print()
         return
 
-    if name in program.patterns:
-        pattern = program.patterns[name]
+    if name in program.global_patterns:
+        pattern = program.global_patterns[name]
         args = ", ".join(f"{arg.name}: {arg.type_name}" for arg in pattern.args)
         print(f"pattern {pattern.name}({args})")
-        print("condition: " + " and ".join(format_condition(c) for c in pattern.conditions))
+        print(f"condition: {format_expr(pattern.condition)}")
         print()
         return
 
-    if name in program.rules:
-        rule = program.rules[name]
+    if name in program.global_rules:
+        rule = program.global_rules[name]
         args = ", ".join(f"{arg.name}: {arg.type_name}" for arg in rule.variables)
         print(f"rule {rule.name}({args})")
         print(f"meaning: {rule.meaning or '<none>'}")
-        print("when " + " and ".join(format_condition(c) for c in rule.conditions))
-
+        print(f"when {format_expr(rule.condition)}")
         for truth, predicate in rule.inferences:
             print(f"infer {format_truth_predicate(truth, predicate)}")
+        print()
+        return
 
+    for theory in program.theories.values():
+        if name in theory.patterns:
+            pattern = theory.patterns[name]
+            args = ", ".join(f"{arg.name}: {arg.type_name}" for arg in pattern.args)
+            print(f"pattern {pattern.name}({args})")
+            print(f"condition: {format_expr(pattern.condition)}")
+            print()
+            return
+        if name in theory.rules:
+            rule = theory.rules[name]
+            args = ", ".join(f"{arg.name}: {arg.type_name}" for arg in rule.variables)
+            print(f"rule {rule.name}({args})")
+            print(f"meaning: {rule.meaning or '<none>'}")
+            print(f"when {format_expr(rule.condition)}")
+            for truth, predicate in rule.inferences:
+                print(f"infer {format_truth_predicate(truth, predicate)}")
+            print()
+            return
+
+    if name in program.realities:
+        reality = program.realities[name]
+        print(f"reality {reality.name}")
+        if reality.using:
+            print(f"using: {', '.join(reality.using)}")
+        else:
+            print("using: <none>")
+        print(f"facts: {len(reality.facts)}")
+        print()
+        return
+
+    if name in program.theories:
+        theory = program.theories[name]
+        print(f"theory {theory.name}")
+        print(f"patterns: {len(theory.patterns)}")
+        print(f"rules: {len(theory.rules)}")
         print()
         return
 
     print(f"describe {name}: not found")
     print()
+
+
+def execute_action(engine: Engine, action: Action, default_reality: str, extra_facts: tuple[Fact, ...] = tuple()) -> None:
+    reality_name = action.reality or default_reality
+
+    if action.kind == "query":
+        status, _evaluation = engine.status(action.predicate, reality_name, action.time, extra_facts)
+        print(f"query {format_predicate(action.predicate)} in {reality_name} [{format_time(action.time)}]: {status}")
+        return
+
+    if action.kind == "find":
+        results, _evaluation = engine.find(action.predicate, reality_name, action.time, extra_facts)
+        print(f"find {format_predicate(action.predicate)} in {reality_name} [{format_time(action.time)}]:")
+        if not results:
+            print("  no results")
+        else:
+            for result in results:
+                if not result:
+                    print("  true")
+                else:
+                    print("  " + ", ".join(f"{key} = {value}" for key, value in sorted(result.items())))
+        print()
+        return
+
+    if action.kind == "explain":
+        status, evaluation = engine.status(action.predicate, reality_name, action.time, extra_facts)
+        print(f"explain {format_predicate(action.predicate)} in {reality_name} [{format_time(action.time)}]:")
+        print(status)
+
+        true_key = FactKey("true", action.predicate)
+        false_key = FactKey("false", action.predicate)
+
+        if true_key in evaluation.origins:
+            print("proof true:")
+            print_proof(evaluation.origins[true_key])
+        if false_key in evaluation.origins:
+            print("proof false:")
+            print_proof(evaluation.origins[false_key])
+        print()
+        return
+
+
+# -----------------------------
+# Main
+# -----------------------------
 
 
 def main() -> None:
@@ -1054,52 +1729,24 @@ def main() -> None:
         sys.exit(1)
 
     try:
-        tree = load_program(sys.argv[1])
-        program = build_program(tree)
-        validate_program(program)
-
-        solver = Solver(program)
+        statements = load_statements(sys.argv[1])
+        raw_program = build_raw_program(statements)
+        program = normalize_program(raw_program)
+        engine = Engine(program)
 
         for name in program.descriptions:
             describe(program, name)
 
-        for predicate, time in program.queries:
-            print(
-                f"query {format_predicate(predicate)} [{format_time(time)}]: "
-                f"{solver.status(predicate, time)}"
-            )
+        for action in program.actions:
+            execute_action(engine, action, "Main")
 
-        for predicate, time in program.finds:
-            print(f"find {format_predicate(predicate)} [{format_time(time)}]:")
-
-            results = solver.find(predicate, time)
-
-            if not results:
-                print("  no results")
-            else:
-                for result in results:
-                    if not result:
-                        print("  true")
-                    else:
-                        formatted = ", ".join(f"{k} = {v}" for k, v in sorted(result.items()))
-                        print(f"  {formatted}")
-
+        for block in program.assuming_blocks:
+            print(f"assuming in {block.base_reality}:")
+            for fact in block.assumptions:
+                print(f"  {format_truth_predicate(fact.truth, fact.predicate)} [{format_time(fact.time)}]")
             print()
-
-        for predicate, time in program.explanations:
-            print(f"explain {format_predicate(predicate)} [{format_time(time)}]:")
-
-            status = solver.status(predicate, time)
-            print(status)
-
-            if status in {"true", "conflict"}:
-                proof = solver.explain(predicate, time)
-
-                if proof:
-                    print("proof:")
-                    print_proof(proof)
-
-            print()
+            for action in block.actions:
+                execute_action(engine, action, block.base_reality, block.assumptions)
 
     except AxomError as error:
         print(f"Axom error: {error}")
